@@ -100,7 +100,8 @@ h1 { font-size: 16px; margin: 0; }
 #list .tag { font-size: 10px; padding: 1px 5px; border-radius: 6px; background: var(--accent-soft); color: var(--accent); flex: none; }
 #list .own { width: 100%; text-align: left; padding: 8px; border: 1px dashed var(--line); border-radius: 8px; background: none; cursor: pointer; margin-bottom: 4px; }
 #list .own[aria-selected="true"] { border-color: var(--accent); background: var(--accent-soft); }
-.side-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 8px; }
+.side-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 8px; flex-wrap: wrap; }
+.foot-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap; }
 
 /* stage */
 #stage { position: relative; flex: 1; min-width: 0; }

@@ -2409,6 +2409,69 @@ $("clear-all").addEventListener("click", async () => {
   await refreshCacheState();
 });
 
+// ---------- 预下载常用学生 ----------
+// 常见角色（罗马音 base 名），只取默认形态，命中不到就跳过，不硬凑。
+const POPULAR = ["Arisu", "Shiroko", "Hoshino", "Aru", "Yuuka", "Mika", "Hina", "Asuna", "Azusa", "Koharu"];
+const POPULAR_LIMIT = 10;
+
+function popularList() {
+  const out = [];
+  for (const base of POPULAR) {
+    const list = models.filter((m) => m.base === base);
+    if (!list.length) continue;
+    const pick = list.find((m) => !m.variant) ?? list[0];
+    if (!out.includes(pick)) out.push(pick);
+    if (out.length >= POPULAR_LIMIT) break;
+  }
+  return out;
+}
+
+let prefetching = false;
+$("prefetch").addEventListener("click", async () => {
+  if (prefetching) return;
+  const btn = $("prefetch");
+  const label = btn.textContent;
+  const list = popularList();
+  if (!list.length) return;
+  prefetching = true;
+  btn.disabled = true;
+  try {
+    let urls = new Set();
+    try { urls = new Set(await cachedUrls()); } catch {}
+    const todo = list.filter((m) => !urls.has(modelUrl(m)));
+    if (!todo.length) {
+      btn.textContent = "常用学生都已下载";
+      setTimeout(() => { btn.textContent = label; }, 4000);
+      return;
+    }
+    let next = 0, done = 0, finished = 0;
+    const total = todo.length;
+    const worker = async () => {
+      for (;;) {
+        const i = next++;
+        if (i >= total) return;
+        const m = todo[i];
+        try {
+          await download(m, null);
+          done++;
+        } catch (e) {
+          console.warn("预下载失败：", m.name, e);
+        }
+        finished++;
+        btn.textContent = `预下载中 ${finished}/${total}`;
+      }
+    };
+    // 两条连接够了，别把带宽全占满，老师还要正常看模型。
+    await Promise.all([worker(), worker()]);
+    await refreshCacheState();
+    btn.textContent = `已预下载 ${done} 个`;
+    setTimeout(() => { btn.textContent = label; }, 5000);
+  } finally {
+    prefetching = false;
+    btn.disabled = false;
+  }
+});
+
 // ---------- deep links ----------
 function updateHash() {
   if (!current) return;
