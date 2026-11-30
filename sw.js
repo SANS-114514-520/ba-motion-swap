@@ -1,10 +1,11 @@
 // 蔚蓝档案动作互换 · 离线壳缓存（Service Worker）
-// 目标：第二次打开时页面外壳（HTML/CSS/JS/vendor）全部走本地缓存，秒开；
-// 模型 GLB 由 app.js 自己写 Cache Storage，这里不重复管。
-const VERSION = "mx3gwwsz";
+// 目标：第二次打开时页面外壳走本地缓存，秒开。
+// 注意：three.js 那 2 MB 不在安装阶段下载（手机上会白占带宽、拖慢首屏），
+// 改成第一次真正用到时再顺手缓存（见下面 /vendor/ 分支）。
+const VERSION = "mx3h7g45";
 const CACHE = "ba-shell-" + VERSION;
 
-// 首屏需要的东西，装 SW 时一次性拿下来
+// 首屏真正用到的小文件，装 SW 时一次性拿下来（合计约 200 KB）
 const SHELL = [
   "./",
   "./index.html",
@@ -19,12 +20,6 @@ const SHELL = [
   "./furniture-zh.json",
   "./furniture-names.json",
   "./victory-interactions.json",
-  "./vendor/three.module.js",
-  "./vendor/three.core.js",
-  "./vendor/addons/loaders/GLTFLoader.js",
-  "./vendor/addons/controls/OrbitControls.js",
-  "./vendor/addons/utils/BufferGeometryUtils.js",
-  "./vendor/gifenc.esm.js",
 ];
 
 self.addEventListener("install", (event) => {
@@ -50,6 +45,15 @@ self.addEventListener("activate", (event) => {
 
 const shellSet = new Set(SHELL.map((u) => new URL(u, self.location).href));
 
+async function cacheFirst(req) {
+  const cache = await caches.open(CACHE);
+  const hit = await cache.match(req, { ignoreSearch: true });
+  if (hit) return hit;
+  const res = await fetch(req);
+  if (res.ok) cache.put(req, res.clone()).catch(() => {});
+  return res;
+}
+
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
@@ -74,28 +78,20 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // 图标：缓存优先，顺手补缓存
-  if (url.pathname.includes("/icons/")) {
-    event.respondWith((async () => {
-      const cache = await caches.open(CACHE);
-      const hit = await cache.match(req);
-      if (hit) return hit;
-      const res = await fetch(req);
-      if (res.ok) cache.put(req, res.clone()).catch(() => {});
-      return res;
-    })());
+  // three.js 之类的 vendor 大文件：用到才缓存，之后秒开
+  if (url.pathname.includes("/vendor/")) {
+    event.respondWith(cacheFirst(req));
     return;
   }
 
-  // 外壳资源：缓存优先（版本号变了才会换新）
+  // 图标：缓存优先，顺手补缓存
+  if (url.pathname.includes("/icons/")) {
+    event.respondWith(cacheFirst(req));
+    return;
+  }
+
+  // 其他外壳资源：缓存优先（版本号变了才会换新）
   if (shellSet.has(url.href)) {
-    event.respondWith((async () => {
-      const cache = await caches.open(CACHE);
-      const hit = await cache.match(req, { ignoreSearch: true });
-      if (hit) return hit;
-      const res = await fetch(req);
-      if (res.ok) cache.put(req, res.clone()).catch(() => {});
-      return res;
-    })());
+    event.respondWith(cacheFirst(req));
   }
 });

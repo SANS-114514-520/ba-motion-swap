@@ -375,8 +375,10 @@ $("reset-motion").addEventListener("click", () => load(current, null));
 
 // ---------- three.js scene ----------
 const canvas = $("canvas");
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+// 手机 GPU 顶不住 2 倍像素比，限制到 1.5 能少画不少像素、首帧也快一点
+const TOUCHY = (() => { try { return matchMedia("(pointer: coarse)").matches; } catch { return false; } })();
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: !TOUCHY, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, TOUCHY ? 1.5 : 2));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
