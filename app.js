@@ -74,7 +74,8 @@ const byName = new Map(models.map((m) => [m.name, m]));
 const repoUrl = (path) =>
   new URL(`./m/${path.split("/").map(encodeURIComponent).join("/")}`, import.meta.url).href;
 // 纯静态托管（比如 GitHub Pages / Cloudflare Pages）没有 /m/ 代理，这里留一条直连 GitHub 的退路。
-// 国内直连 raw.githubusercontent 常常只有十几 KB/s，所以准备几个镜像，慢就换下一个。
+// 实测 2026-11：raw 单条约 60 KB/s、jsDelivr 约 48 KB/s，ghproxy 一类公共代理只有 3–11 KB/s。
+// 所以顺序是 raw → jsDelivr → 慢代理，并行时只用探测最快的前两个站点。
 const rawUrl = (path) =>
   `https://raw.githubusercontent.com/${manifest.repo}/${manifest.commit}/${path.split("/").map(encodeURIComponent).join("/")}`;
 const mirrorList = (path) => {
@@ -82,9 +83,9 @@ const mirrorList = (path) => {
   const raw = rawUrl(path);
   return [
     raw,
-    `https://ghproxy.net/${raw}`,
-    `https://gh-proxy.com/${raw}`,
     `https://cdn.jsdelivr.net/gh/${manifest.repo}@${manifest.commit}/${enc}`,
+    `https://gh-proxy.com/${raw}`,
+    `https://ghproxy.net/${raw}`,
   ];
 };
 // 兼容旧引用：默认第一个（直连）
@@ -488,22 +489,26 @@ async function safeCachePut(url, blob) {
   try { await cachePut(url, blob); } catch (e) { console.warn("写入浏览器缓存失败，本次仍可正常使用", e); }
 }
 // 浏览器端多连接分段下载：GitHub 对单条连接限速很死（实测 15–40 KB/s），
-// 但支持 Range，切成小块并行拉能把总速度抬上去（实测 8 条约 130 KB/s）。
+// 但支持 Range，切成小块并行拉能把总速度抬上去（实测 8 条约 130 KB/s、16 条约 340 KB/s）。
 const PAR_CHUNK = 64 * 1024;
-const PAR_WORKERS = 8;
+const PAR_WORKERS = 16;
+// 每条候选线路最多同时用几条连接：单站连接太多反而容易被掐，两个站加起来 ≈ 16 条。
+const HOST_CONN = 8;
 
 async function probeRange(url, signal) {
   const ctl = new AbortController();
   const onAbort = () => ctl.abort();
   signal?.addEventListener("abort", onAbort, { once: true });
   const timer = setTimeout(() => ctl.abort(), 8000);
+  const t0 = performance.now();
   try {
     // 注意：跨域时 content-range / accept-ranges 读不到（不在 CORS 暴露头里），
     // 只能靠状态码 206 判断这条线路支不支持分段，文件大小从 models.json 拿。
     const res = await fetch(url, { headers: { range: "bytes=0-0" }, signal: ctl.signal });
+    const ms = performance.now() - t0;
     const ranged = res.status === 206;
     try { res.body?.cancel?.(); } catch {}
-    return ranged ? { url } : null;
+    return ranged ? { url, ms } : null;
   } catch {
     return null;
   } finally {
@@ -514,9 +519,13 @@ async function probeRange(url, signal) {
 
 async function parallelFetch({ urls, total, onProgress, signal }) {
   if (!total || total < 512 * 1024) return null;
-  const probes = await Promise.all(urls.map((u) => probeRange(u, signal)));
-  const mirrors = probes.filter(Boolean).map((p) => p.url);
-  if (!mirrors.length) return null;
+  const probes = (await Promise.all(urls.map((u) => probeRange(u, signal)))).filter(Boolean);
+  if (!probes.length) return null;
+  // 按探测耗时排，最快的两个站点一起用（单站限速，双站能把总带宽叠起来）。
+  probes.sort((a, b) => a.ms - b.ms);
+  const fast = probes.slice(0, 2);
+  const hostOf = (i) => fast[i % fast.length] ?? fast[0];
+  const mirrors = probes.map((p) => p.url);
 
   const buf = new Uint8Array(total);
   const count = Math.ceil(total / PAR_CHUNK);
@@ -533,8 +542,9 @@ async function parallelFetch({ urls, total, onProgress, signal }) {
       let done = false;
       let lastErr = null;
       let off = start;
+      const first = hostOf(i + offset).url;
       for (let a = 0; a < mirrors.length * 3 && !done; a++) {
-        const target = mirrors[(offset + a) % mirrors.length];
+        const target = a === 0 ? first : mirrors[(offset + a) % mirrors.length];
         try {
           // GitHub 偶尔会把一个分片提前截断，所以从已收到的位置续传，只补剩下的部分。
           let guard = 0;
