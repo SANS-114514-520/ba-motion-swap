@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>蔚蓝档案动作互换 · Blue Archive Motion Swap</title>
+<meta name="description" content="在浏览器中浏览蔚蓝档案学生的模型与动作（Blue Archive Motion Swap）。">
+<script>try { const t = localStorage.getItem("ba-viewer-theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch {}</script>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <header class="side-head">
+      <h1 class="brand">
+        <span class="brand-name">蔚蓝档案动作互换</span>
+        <span class="brand-sub">Blue Archive Motion Swap</span>
+      </h1>
+      <span class="head-btns">
+        <button id="theme-toggle" class="icon-btn head-btn" title="主题：跟随系统 (T)" aria-label="切换主题">◐</button>
+        <button id="shortcuts-btn" class="icon-btn head-btn" title="键盘快捷键 (?)" aria-label="键盘快捷键">?</button>
+        <button id="close-side" class="icon-btn head-btn" title="隐藏学生列表 (S)" aria-label="隐藏学生列表">«</button>
+      </span>
+    </header>
+    <div class="tabs" role="tablist" aria-label="点击会选中什么">
+      <button id="tab-model" role="tab" aria-selected="true">模型</button>
+      <button id="tab-motion" role="tab" aria-selected="false">动作</button>
+    </div>
+    <p id="pick-hint" class="hint">选择要展示的学生。</p>
+    <div class="search-row">
+      <input id="search" type="search" placeholder="搜索学生（中文/罗马音） (/)" autocomplete="off" aria-label="搜索学生">
+      <button id="random-btn" class="btn subtle random-btn" title="随机选择 (N)" aria-label="随机挑一个学生">
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M1.5 4.5h2.7c1.2 0 2.2.6 2.9 1.6l1.8 3.8c.7 1 1.7 1.6 2.9 1.6h2.7M1.5 11.5h2.7c1 0 1.9-.4 2.5-1.2M14.5 4.5h-2.7c-1 0-1.9.4-2.5 1.2M12.8 2.6l1.9 1.9-1.9 1.9M12.8 9.6l1.9 1.9-1.9 1.9"/>
+        </svg>
+      </button>
+    </div>
+    <div class="filter-bar">
+      <button id="filter-btn" class="btn subtle small filter-btn" aria-expanded="false" aria-controls="filter-pane">
+        <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5h12M4.5 8h7M7 12.5h2"/></svg>
+        筛选 <span id="filter-count" class="filter-count" hidden></span>
+        <svg class="chevron" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <span id="match-count" class="match-count"></span>
+    </div>
+    <div id="filter-pane" class="filter-pane" hidden>
+      <fieldset>
+        <legend>只显示</legend>
+        <label class="check small"><input type="checkbox" id="f-downloaded"> 已下载</label>
+        <label class="check small"><input type="checkbox" id="f-furniture"> 家具互动</label>
+        <label class="check small"><input type="checkbox" id="f-victory"> 胜利姿势</label>
+        <div class="filter-row">
+          <label class="check small"><input type="checkbox" id="f-shared"> 共享互动</label>
+          <select id="f-shared-size" class="filter-select" aria-label="共享互动中的学生数">
+            <option value="2">2 人以上</option>
+            <option value="3">3 人以上</option>
+            <option value="4">4 人</option>
+          </select>
+        </div>
+        <label class="check small"><input type="checkbox" id="f-extras"> 额外动画集</label>
+      </fieldset>
+      <fieldset>
+        <legend>类型</legend>
+        <label class="check small"><input type="radio" name="f-type" id="f-type-all" value="all" checked> 全部</label>
+        <label class="check small"><input type="radio" name="f-type" id="f-type-student" value="student"> 学生</label>
+        <label class="check small"><input type="radio" name="f-type" id="f-type-npc" value="npc"> NPC 与首领</label>
+      </fieldset>
+      <button id="filter-clear" class="btn subtle small">清除筛选</button>
+    </div>
+    <ul id="list" role="listbox" aria-label="学生"></ul>
+    <footer class="side-foot">
+      <div id="storage">—</div>
+      <button id="clear-all" class="btn subtle">清除全部下载</button>
+    </footer>
+  </aside>
+
+  <main id="stage">
+    <canvas id="canvas"></canvas>
+    <button id="open-side" class="btn floating" aria-label="显示学生列表">☰ 学生</button>
+    <div id="empty" class="overlay">
+      <p>选择一名学生以加载其模型。</p>
+      <p class="muted">模型只会从 GitHub 下载一次，之后保存在本机缓存里，断网也能打开下载过的学生。</p>
+      <button id="empty-random" class="btn">随机学生</button>
+      <p class="muted repo-note">在 <a href="https://github.com/kotonbu/ba-motion-swap" target="_blank" rel="noopener">GitHub</a> 上查看源码或报告问题。</p>
+    </div>
+    <div id="loading" class="overlay hidden">
+      <p id="loading-text">下载中…</p>
+      <div class="bar"><div id="bar-fill"></div></div>
+    </div>
+    <div id="error" class="overlay hidden" role="alert"></div>
+
+    <aside id="mx-panel" class="mx-panel hidden" aria-label="蔚蓝档案 MX 着色器设置">
+      <header class="mx-head">
+        <h3>蔚蓝档案（MX）</h3>
+        <span class="mx-head-actions">
+          <button id="mx-reset" type="button" class="btn subtle small">重置</button>
+          <button id="mx-close" type="button" class="icon-btn" aria-label="关闭着色器设置">✕</button>
+        </span>
+      </header>
+      <div class="mx-sliders">
+        <label class="mx-field">
+          <span>光照角度 <b id="mx-az-val">32°</b></span>
+          <input type="range" id="mx-az" min="-180" max="180" step="1" value="32">
+        </label>
+        <label class="mx-field">
+          <span>光照高度 <b id="mx-el-val">48°</b></span>
+          <input type="range" id="mx-el" min="-15" max="85" step="1" value="48">
+        </label>
+        <label class="mx-field">
+          <span>阴影阈值 <b id="mx-thresh-val">0.38</b></span>
+          <input type="range" id="mx-thresh" min="0.05" max="0.85" step="0.01" value="0.38">
+        </label>
+        <label class="mx-field">
+          <span>光照锐度 <b id="mx-sharp-val">0.030</b></span>
+          <input type="range" id="mx-sharp" min="0.005" max="0.25" step="0.005" value="0.03">
+        </label>
+        <label class="mx-field">
+          <span>边缘光强度 <b id="mx-rim-val">0.55</b></span>
+          <input type="range" id="mx-rim" min="0" max="2" step="0.05" value="0.55">
+        </label>
+        <label class="mx-field">
+          <span>头发高光 <b id="mx-spec-val">0.18</b></span>
+          <input type="range" id="mx-spec" min="0" max="0.45" step="0.01" value="0.18">
+        </label>
+        <label class="mx-field">
+          <span>描边缩放 <b id="mx-outline-val">1.00×</b></span>
+          <input type="range" id="mx-outline" min="0.2" max="2.5" step="0.05" value="1">
+        </label>
+        <label class="mx-field">
+          <span>抖动裁剪 <b id="mx-dither-val">0.00</b></span>
+          <input type="range" id="mx-dither" min="0" max="0.95" step="0.02" value="0">
+        </label>
+      </div>
+      <p class="mx-foot">通道：身体 · 脸 · 头发 · 眼嘴 · 眉毛 · 光环</p>
+    </aside>
+
+    <section id="controls" class="hidden">
+      <div class="row chips">
+        <button id="chip-model" class="chip" title="更换模型">
+          <img alt=""><span class="chip-text"><small>模型</small><b></b></span>
+        </button>
+        <button id="swap-pair" class="icon-btn swap-btn" title="交换模型与动作学生 (X)" aria-label="交换模型与动作学生" disabled>⇄</button>
+        <button id="chip-motion" class="chip" title="更换动作来源">
+          <img alt=""><span class="chip-text"><small>动作来源</small><b></b></span>
+        </button>
+        <button id="reset-motion" class="icon-btn hidden" title="使用模型自身的动作" aria-label="使用模型自身的动作">✕</button>
+        <span class="spacer"></span>
+        <button id="delete-model" class="btn subtle small">删除本模型下载</button>
+        <button id="hide-controls" class="icon-btn panel-hide" title="隐藏控制面板 (H)" aria-label="隐藏控制面板">
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
+      <p id="retarget-note" class="hint hidden"></p>
+      <div class="row">
+        <label class="field grow">动画
+          <select id="anim"></select>
+        </label>
+        <label class="field">嘴部
+          <select id="mouth"></select>
+        </label>
+      </div>
+      <div class="row">
+        <label class="field grow">互动
+          <select id="cafe" disabled><option value="">无</option></select>
+        </label>
+      </div>
+      <div id="cafe-with" class="row chips cafe-with hidden"></div>
+      <div id="cafe-opts" class="hidden"></div>
+      <div class="row">
+        <span class="transport">
+          <button id="step-back" class="btn subtle step-btn" title="上一帧 (←，Shift 为 10 帧)" aria-label="上一帧">
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 3v10M13 3.5L6.5 8 13 12.5z" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+          </button>
+          <button id="play" class="btn" title="播放 / 暂停 (空格)" aria-label="暂停">❚❚</button>
+          <button id="step-fwd" class="btn subtle step-btn" title="下一帧 (→，Shift 为 10 帧)" aria-label="下一帧">
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M12 3v10M3 3.5L9.5 8 3 12.5z" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+          </button>
+        </span>
+        <input id="scrub" type="range" min="0" max="1" step="0.001" value="0" aria-label="动画时间">
+        <span id="time" class="mono">0.00s</span>
+        <label class="field inline">速度
+          <select id="speed">
+            <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
+            <option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2">2×</option>
+          </select>
+        </label>
+      </div>
+      <div class="row wrap">
+        <span class="nowrap shader-group">
+          <label class="field inline">着色器
+            <select id="shader" autocomplete="off" title="着色管线">
+              <option value="mx" selected>蔚蓝档案（MX）</option>
+              <option value="toon">简易卡通</option>
+              <option value="original">标准 (GLB)</option>
+            </select>
+          </label>
+          <button id="mx-tune-btn" type="button" class="icon-btn small-icon hidden" title="调整蔚蓝档案（MX）着色器" aria-label="调整蔚蓝档案（MX）着色器" aria-expanded="false">⚙</button>
+        </span>
+        <label class="check"><input type="checkbox" id="outline" checked> 描边</label>
+        <label class="field inline">光环
+          <select id="halo" autocomplete="off">
+            <option value="model" selected>模型自带</option>
+            <option value="motion" disabled>来自动作</option>
+            <option value="off">关闭</option>
+          </select>
+        </label>
+        <label class="field inline">道具
+          <select id="props" autocomplete="off">
+            <option value="all" selected>全部</option>
+            <option value="noacc">无配件</option>
+            <option value="none">无</option>
+          </select>
+        </label>
+        <label class="check" title="循环 (L)"><input type="checkbox" id="loop" checked> 循环</label>
+        <span class="nowrap">
+          <label class="check">背景 <input type="color" id="bg" value="#dfe8f2" autocomplete="off"></label>
+          <button id="bg-reset" class="icon-btn small-icon" title="重置背景颜色" aria-label="重置背景颜色">↺</button>
+        </span>
+        <label class="check" title="切换学生时保持当前镜头"><input type="checkbox" id="keep-cam" checked> 保持镜头</label>
+        <button id="reset-cam" class="btn subtle small" title="重置镜头 (R) · 脸部特写 (F)">重置镜头</button>
+        <button id="export-btn" class="btn small" title="导出 (E)">导出…</button>
+      </div>
+    </section>
+    <button id="show-controls" class="show-controls" title="显示控制面板 (H)" aria-label="显示控制面板">
+      <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 10l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>控制</span>
+    </button>
+  </main>
+</div>
+<dialog id="export-dialog" aria-labelledby="export-title"></dialog>
+<dialog id="shortcuts-dialog" aria-labelledby="shortcuts-title">
+  <div class="shortcuts-body">
+    <header class="export-head">
+      <h2 id="shortcuts-title">键盘快捷键</h2>
+      <button type="button" class="icon-btn" id="close-shortcuts" aria-label="关闭">✕</button>
+    </header>
+    <dl class="shortcut-list">
+      <div><dt><kbd>Space</kbd></dt><dd>播放 / 暂停</dd></div>
+      <div><dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>上一帧 / 下一帧（按住 <kbd>Shift</kbd> 为 10 帧）</dd></div>
+      <div><dt><kbd>L</kbd></dt><dd>开关循环</dd></div>
+      <div><dt><kbd>R</kbd></dt><dd>重置镜头</dd></div>
+      <div><dt><kbd>F</kbd></dt><dd>脸部特写</dd></div>
+      <div><dt><kbd>X</kbd></dt><dd>交换模型与动作学生</dd></div>
+      <div><dt><kbd>N</kbd></dt><dd>随机学生（按当前标签页决定换模型还是换动作）</dd></div>
+      <div><dt><kbd>M</kbd></dt><dd>切换 模型 / 动作 标签</dd></div>
+      <div><dt><kbd>/</kbd></dt><dd>搜索学生</dd></div>
+      <div><dt><kbd>S</kbd></dt><dd>显示 / 隐藏学生列表</dd></div>
+      <div><dt><kbd>H</kbd></dt><dd>显示 / 隐藏控制面板</dd></div>
+      <div><dt><kbd>T</kbd></dt><dd>主题：跟随系统 / 浅色 / 深色</dd></div>
+      <div><dt><kbd>E</kbd></dt><dd>导出</dd></div>
+      <div><dt><kbd>?</kbd></dt><dd>本快捷键列表</dd></div>
+    </dl>
+  </div>
+</dialog>
+<script>
+// 浏览器兼容性自检：太旧的浏览器不支持 ES module（<script type="module">），
+// 页面会直接白屏，这里先给一句人话提示，免得看起来像"打不开"。
+// 注意：页面已经不再使用 import map，所以只检查 module 支持即可。
+try {
+  const canModules = "noModule" in document.createElement("script");
+  if (!canModules) {
+    const tip = document.createElement("div");
+    tip.style.cssText = "position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;padding:32px;background:#0f1620;color:#e8eef7;font:15px/1.7 system-ui,'Microsoft YaHei',sans-serif;text-align:center";
+    tip.innerHTML = "<div>这个浏览器太旧了，打不开页面。<br>请用新版的 Edge、Chrome、Firefox，或把微信 / QQ 升级到最新版本。<br><br>"
+      + "如果还是打不开，点右上角「⋯」→「在浏览器中打开」试试。</div>";
+    document.documentElement.appendChild(tip);
+  }
+} catch (e) {}
+</script>
+<script type="module" src="./app.js"></script>
+
+</body>
+</html>

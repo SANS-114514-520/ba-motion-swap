@@ -1,0 +1,532 @@
+[
+ {
+  "id": "victory__1",
+  "slots": [
+   {
+    "model": "Hina (Dress)",
+    "file": "Hina (Dress).glb",
+    "position": 2,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 11.0
+   },
+   {
+    "model": "Ako (Dress)",
+    "file": "Ako (Dress).glb",
+    "position": 3,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 11.0
+   }
+  ],
+  "layout": "stage"
+ },
+ {
+  "id": "victory__3",
+  "slots": [
+   {
+    "model": "Kazusa (Band)",
+    "file": "Kazusa (Band).glb",
+    "position": 2,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 4.0
+   },
+   {
+    "model": "Airi (Band)",
+    "file": "Airi (Band).glb",
+    "position": 3,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 4.0
+   },
+   {
+    "model": "Yoshimi (Band)",
+    "file": "Yoshimi (Band).glb",
+    "position": 4,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 4.0
+   }
+  ],
+  "layout": "stage"
+ },
+ {
+  "id": "victory__4",
+  "slots": [
+   {
+    "model": "Midori (Maid)",
+    "file": "Midori (Maid).glb",
+    "position": 2,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 2.0
+   },
+   {
+    "model": "Momoi (Maid)",
+    "file": "Momoi (Maid).glb",
+    "position": 3,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 2.0
+   }
+  ],
+  "layout": "stage"
+ },
+ {
+  "id": "victory__5",
+  "slots": [
+   {
+    "model": "Shiroko",
+    "file": "Shiroko.glb",
+    "position": 2,
+    "start": "Victory_Start_Interaction_01",
+    "end": "Victory_End_Interaction_01",
+    "startDur": 3.0,
+    "endDur": 8.0
+   },
+   {
+    "model": "Shiroko＊Terror",
+    "file": "Shiroko＊Terror.glb",
+    "position": 3,
+    "start": "Victory_Start_Interaction_01",
+    "end": "Victory_End_Interaction_01",
+    "startDur": 3.0,
+    "endDur": 8.0
+   }
+  ],
+  "layout": "stage"
+ },
+ {
+  "id": "victory__6",
+  "slots": [
+   {
+    "model": "Mine (Idol)",
+    "file": "Mine (Idol).glb",
+    "position": 1,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 4.0
+   },
+   {
+    "model": "Mari (Idol)",
+    "file": "Mari (Idol).glb",
+    "position": 2,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 4.0
+   },
+   {
+    "model": "Sakurako (Idol)",
+    "file": "Sakurako (Idol).glb",
+    "position": 3,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 3.2
+   }
+  ],
+  "layout": "stage"
+ },
+ {
+  "id": "victory__7",
+  "slots": [
+   {
+    "model": "Neru (School Uniform)",
+    "file": "Neru (School Uniform).glb",
+    "position": 2,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 4.0
+   },
+   {
+    "model": "Seia",
+    "file": "Seia.glb",
+    "position": 3,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 4.0
+   }
+  ],
+  "layout": "stage"
+ },
+ {
+  "id": "victory__8",
+  "slots": [
+   {
+    "model": "Hikari",
+    "file": "Hikari.glb",
+    "position": 2,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 3.2
+   },
+   {
+    "model": "Nozomi",
+    "file": "Nozomi.glb",
+    "position": 3,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 3.2
+   }
+  ],
+  "note": "Game stage layout (Timeline_Victory slots).",
+  "layout": "stage"
+ },
+ {
+  "id": "victory__9",
+  "slots": [
+   {
+    "model": "Natsu (Band)",
+    "file": "Natsu (Band).glb",
+    "position": 1,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 4.0
+   },
+   {
+    "model": "Kazusa (Band)",
+    "file": "Kazusa (Band).glb",
+    "position": 2,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 4.0
+   },
+   {
+    "model": "Airi (Band)",
+    "file": "Airi (Band).glb",
+    "position": 3,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 4.0
+   },
+   {
+    "model": "Yoshimi (Band)",
+    "file": "Yoshimi (Band).glb",
+    "position": 4,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 4.0
+   }
+  ],
+  "layout": "stage"
+ },
+ {
+  "id": "victory__10",
+  "slots": [
+   {
+    "model": "Seia (Swimsuit)",
+    "file": "Seia (Swimsuit).glb",
+    "position": 3,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 4.0
+   },
+   {
+    "model": "Nagisa (Swimsuit)",
+    "file": "Nagisa (Swimsuit).glb",
+    "position": 6,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 4.0
+   },
+   {
+    "model": "Mika (Swimsuit)",
+    "file": "Mika (Swimsuit).glb",
+    "position": 4,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 4.0
+   }
+  ],
+  "layout": "stage"
+ },
+ {
+  "id": "victory__11",
+  "slots": [
+   {
+    "model": "Saori (Swimsuit)",
+    "file": "Saori (Swimsuit).glb",
+    "position": 2,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 4.0
+   },
+   {
+    "model": "Hiyori (Swimsuit)",
+    "file": "Hiyori (Swimsuit).glb",
+    "position": 3,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 4.0
+   },
+   {
+    "model": "Misaki (Swimsuit)",
+    "file": "Misaki (Swimsuit).glb",
+    "position": 5,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 4.0
+   },
+   {
+    "model": "Atsuko (Swimsuit)",
+    "file": "Atsuko (Swimsuit).glb",
+    "position": 6,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 4.0
+   }
+  ],
+  "layout": "stage"
+ },
+ {
+  "id": "victory__g1",
+  "note": "Game stage layout: Striker in slot 2, Special in slot 5 (the same spot), as the game places Specials.",
+  "slots": [
+   {
+    "model": "Hifumi (Racing)",
+    "file": "Hifumi (Racing).glb",
+    "position": 2,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 11.6667
+   },
+   {
+    "model": "Azusa (Racing)",
+    "file": "Azusa (Racing).glb",
+    "position": 5,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 11.6667
+   }
+  ],
+  "layout": "stage"
+ },
+ {
+  "id": "victory__g2",
+  "note": "Game stage layout: Striker in slot 2, Special in slot 5 (the same spot), as the game places Specials.",
+  "slots": [
+   {
+    "model": "Iroha (Swimsuit)",
+    "file": "Iroha (Swimsuit).glb",
+    "position": 2,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 20.0
+   },
+   {
+    "model": "Ibuki (Swimsuit)",
+    "file": "Ibuki (Swimsuit).glb",
+    "position": 5,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 20.0
+   }
+  ],
+  "layout": "stage"
+ },
+ {
+  "id": "victory__g3",
+  "note": "Game stage layout: Striker in slot 2, Special in slot 5 (the same spot), as the game places Specials.",
+  "slots": [
+   {
+    "model": "Kirara",
+    "file": "Kirara.glb",
+    "position": 2,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 4.0
+   },
+   {
+    "model": "Erika",
+    "file": "Erika.glb",
+    "position": 5,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 4.0
+   }
+  ],
+  "layout": "stage"
+ },
+ {
+  "id": "victory__g4",
+  "note": "Game stage layout: Striker in slot 2, Special in slot 5 (the same spot), as the game places Specials.",
+  "slots": [
+   {
+    "model": "Suzumi (Magical)",
+    "file": "Suzumi (Magical).glb",
+    "position": 2,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 3.2
+   },
+   {
+    "model": "Reisa (Magical)",
+    "file": "Reisa (Magical).glb",
+    "position": 5,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 3.3333
+   }
+  ],
+  "layout": "stage"
+ },
+ {
+  "id": "victory__g5",
+  "note": "Game stage layout: Striker in slot 2, Special in slot 5 (the same spot), as the game places Specials.",
+  "slots": [
+   {
+    "model": "Suzumi (Magical)",
+    "file": "Suzumi (Magical).glb",
+    "position": 2,
+    "start": "Victory_Start_Interaction_02",
+    "end": "Victory_End_Interaction_02",
+    "startDur": 3.0,
+    "endDur": 8.0
+   },
+   {
+    "model": "Reisa (Magical)",
+    "file": "Reisa (Magical).glb",
+    "position": 5,
+    "start": "Victory_Start_Interaction_02",
+    "end": "Victory_End_Interaction_02",
+    "startDur": 3.0,
+    "endDur": 8.0
+   }
+  ],
+  "variant": "_02 clips",
+  "layout": "stage"
+ },
+ {
+  "id": "victory__g6",
+  "note": "Game stage layout: both Strikers, slots 2 and 3 (Kei brushes Arisu's hair).",
+  "slots": [
+   {
+    "model": "Arisu",
+    "file": "Arisu.glb",
+    "position": 2,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 4.0
+   },
+   {
+    "model": "Kei",
+    "file": "Kei.glb",
+    "position": 3,
+    "start": "Victory_Start_Interaction_02",
+    "end": "Victory_End_Interaction_02",
+    "startDur": 3.0,
+    "endDur": 4.0
+   }
+  ],
+  "layout": "stage"
+ },
+ {
+  "id": "victory__g7",
+  "note": "Game stage layout: both Strikers, slots 2 and 3 (Arisu (Battle) holds Kei).",
+  "slots": [
+   {
+    "model": "Arisu (Battle)",
+    "file": "Arisu (Battle).glb",
+    "position": 2,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 4.0
+   },
+   {
+    "model": "Kei",
+    "file": "Kei.glb",
+    "position": 3,
+    "start": "Victory_Start_Interaction_01",
+    "end": "Victory_End_Interaction_01",
+    "startDur": 3.0,
+    "endDur": 4.0
+   }
+  ],
+  "layout": "stage"
+ },
+ {
+  "id": "victory__g8",
+  "note": "Game stage layout: Striker in slot 2, Special in slot 5 (the same spot), as the game places Specials.",
+  "slots": [
+   {
+    "model": "Eimi (Battle)",
+    "file": "Eimi (Battle).glb",
+    "position": 2,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 16.0
+   },
+   {
+    "model": "Himari (Battle)",
+    "file": "Himari (Battle).glb",
+    "position": 5,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 16.0
+   }
+  ],
+  "layout": "stage"
+ },
+ {
+  "id": "victory__g9",
+  "note": "Game stage layout: both Strikers, slots 2 and 3.",
+  "slots": [
+   {
+    "model": "Toki (Battle)",
+    "file": "Toki (Battle).glb",
+    "position": 2,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 4.0
+   },
+   {
+    "model": "Rio (Battle)",
+    "file": "Rio (Battle).glb",
+    "position": 3,
+    "start": "Victory_Start_Interaction",
+    "end": "Victory_End_Interaction",
+    "startDur": 3.0,
+    "endDur": 4.0
+   }
+  ],
+  "layout": "stage"
+ }
+]
