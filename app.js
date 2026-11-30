@@ -489,8 +489,8 @@ async function safeCachePut(url, blob) {
 }
 // 浏览器端多连接分段下载：GitHub 对单条连接限速很死（实测 15–40 KB/s），
 // 但支持 Range，切成小块并行拉能把总速度抬上去（实测 8 条约 130 KB/s）。
-const PAR_CHUNK = 256 * 1024;
-const PAR_WORKERS = 6;
+const PAR_CHUNK = 64 * 1024;
+const PAR_WORKERS = 8;
 
 async function probeRange(url, signal) {
   const ctl = new AbortController();
@@ -498,12 +498,12 @@ async function probeRange(url, signal) {
   signal?.addEventListener("abort", onAbort, { once: true });
   const timer = setTimeout(() => ctl.abort(), 8000);
   try {
+    // 注意：跨域时 content-range / accept-ranges 读不到（不在 CORS 暴露头里），
+    // 只能靠状态码 206 判断这条线路支不支持分段，文件大小从 models.json 拿。
     const res = await fetch(url, { headers: { range: "bytes=0-0" }, signal: ctl.signal });
-    const cr = res.headers.get("content-range");
-    const total = cr ? Number(cr.split("/")[1]) : 0;
-    const ranged = res.status === 206 && total > 0;
+    const ranged = res.status === 206;
     try { res.body?.cancel?.(); } catch {}
-    return ranged ? { url, total } : null;
+    return ranged ? { url } : null;
   } catch {
     return null;
   } finally {
@@ -512,13 +512,11 @@ async function probeRange(url, signal) {
   }
 }
 
-async function parallelFetch({ urls, onProgress, signal }) {
+async function parallelFetch({ urls, total, onProgress, signal }) {
+  if (!total || total < 512 * 1024) return null;
   const probes = await Promise.all(urls.map((u) => probeRange(u, signal)));
-  const usable = probes.filter(Boolean);
-  if (!usable.length) return null;
-  const total = usable[0].total;
-  const mirrors = usable.filter((p) => p.total === total).map((p) => p.url);
-  if (total < 512 * 1024) return null;
+  const mirrors = probes.filter(Boolean).map((p) => p.url);
+  if (!mirrors.length) return null;
 
   const buf = new Uint8Array(total);
   const count = Math.ceil(total / PAR_CHUNK);
@@ -534,26 +532,31 @@ async function parallelFetch({ urls, onProgress, signal }) {
       const end = Math.min(total - 1, start + PAR_CHUNK - 1);
       let done = false;
       let lastErr = null;
-      for (let a = 0; a < mirrors.length * 2 && !done; a++) {
+      let off = start;
+      for (let a = 0; a < mirrors.length * 3 && !done; a++) {
         const target = mirrors[(offset + a) % mirrors.length];
         try {
-          const res = await fetch(target, {
-            headers: { range: `bytes=${start}-${end}` },
-            signal,
-            priority: "high",
-          });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const reader = res.body.getReader();
-          let off = start;
-          for (;;) {
-            const { done: end_, value } = await reader.read();
-            if (end_) break;
-            buf.set(value, off);
-            off += value.length;
-            got += value.length;
-            onProgress?.(got, total);
+          // GitHub 偶尔会把一个分片提前截断，所以从已收到的位置续传，只补剩下的部分。
+          let guard = 0;
+          while (off <= end) {
+            if (guard++ > 4) throw new Error("分片反复截断");
+            const res = await fetch(target, {
+              headers: { range: `bytes=${off}-${end}` },
+              signal,
+              priority: "high",
+            });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const reader = res.body.getReader();
+            for (;;) {
+              const { done: end_, value } = await reader.read();
+              if (end_) break;
+              buf.set(value, off);
+              off += value.length;
+              got += value.length;
+              onProgress?.(got, total);
+            }
+            if (off <= end) await new Promise((r) => setTimeout(r, 250));
           }
-          if (off !== end + 1) throw new Error("分片不完整");
           done = true;
         } catch (e) {
           if (signal?.aborted) throw e;
@@ -642,7 +645,7 @@ async function download(m, onProgress, signal) {
     const targets = mirrorList(m.file);
     // 直连 GitHub 单条连接只有几十 KB/s，先试多连接分段（快好几倍），不行再退回单流
     try {
-      blob = await parallelFetch({ urls: targets, onProgress, signal });
+      blob = await parallelFetch({ urls: targets, total: m.size, onProgress, signal });
     } catch (e) {
       if (signal?.aborted) throw e;
     }
