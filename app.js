@@ -1,0 +1,2779 @@
+import * as THREE from "./vendor/three.module.js";
+import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js?v=2";
+import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js?v=2";
+import {
+  MX_DEFAULTS,
+  mxSharedUniforms,
+  updateMxLightDirection,
+  resetMxUniforms,
+  classifyMxPart,
+  createMxMaterial,
+  createMxOutlineMaterial,
+  isSharedMxTexture,
+} from "./mx-shaders.js";
+import { zhClip } from "./labels-zh.js";
+
+const CACHE_NAME = "ba-models-v1";
+const $ = (id) => document.getElementById(id);
+const fmtMB = (b) => `${(b / 1048576).toFixed(b < 10485760 ? 1 : 0)} MB`;
+
+// ---------- storage (Cache Storage, with graceful fallback) ----------
+let cachePromise = null;
+function openCache() {
+  if (!cachePromise) {
+    cachePromise = ("caches" in window ? caches.open(CACHE_NAME) : Promise.reject(new Error("no Cache Storage")))
+      .catch((e) => { console.warn("[cache] unavailable, models will not be kept:", e); return null; });
+  }
+  return cachePromise;
+}
+async function cacheGet(url) {
+  try { const c = await openCache(); return c ? await c.match(url) : undefined; } catch { return undefined; }
+}
+async function cachePut(url, blob) {
+  try {
+    const c = await openCache();
+    if (c) await c.put(url, new Response(blob, { headers: { "Content-Type": blob.type || "application/octet-stream" } }));
+  } catch (e) { console.warn("[cache] could not store", url, e); }
+}
+async function cacheDelete(url) {
+  try { const c = await openCache(); if (c) await c.delete(url); } catch {}
+}
+async function cachedUrls() {
+  try { const c = await openCache(); return c ? (await c.keys()).map((r) => r.url) : []; } catch { return []; }
+}
+let askedPersist = false;
+function requestPersist() {
+  if (askedPersist) return;
+  askedPersist = true;
+  try { navigator.storage?.persist?.(); } catch {}
+}
+
+// ---------- theme: system / light / dark (the 3D background colour is separate) ----------
+const THEME_KEY = "ba-viewer-theme";
+const THEMES = ["system", "light", "dark"];
+const THEME_ICON = { system: "◐", light: "☀", dark: "☾" };
+const THEME_NAME = { system: "跟随系统", light: "浅色", dark: "深色" };
+let theme = "system";
+function setTheme(t, save = true) {
+  theme = THEMES.includes(t) ? t : "system";
+  if (theme === "system") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = theme;
+  $("theme-toggle").textContent = THEME_ICON[theme];
+  $("theme-toggle").title = `主题：${THEME_NAME[theme]} (T)`;
+  if (save) try { theme === "system" ? localStorage.removeItem(THEME_KEY) : localStorage.setItem(THEME_KEY, theme); } catch {}
+}
+try { setTheme(localStorage.getItem(THEME_KEY) || "system", false); } catch { setTheme("system", false); }
+const cycleTheme = () => setTheme(THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length]);
+$("theme-toggle").addEventListener("click", cycleTheme);
+
+// ---------- manifest ----------
+const manifest = await fetch("./models.json").then((r) => r.json());
+const models = manifest.models;
+const byName = new Map(models.map((m) => [m.name, m]));
+// 走本地服务器的 /m/ 代理：首次回源 GitHub，之后直接用本机磁盘缓存（见 serve.mjs）
+const repoUrl = (path) =>
+  new URL(`./m/${path.split("/").map(encodeURIComponent).join("/")}`, import.meta.url).href;
+// 纯静态托管（比如 GitHub Pages / Cloudflare Pages）没有 /m/ 代理，这里留一条直连 GitHub 的退路
+const upstreamUrl = (path) =>
+  `https://raw.githubusercontent.com/${manifest.repo}/${manifest.commit}/${path.split("/").map(encodeURIComponent).join("/")}`;
+const modelUrl = (m) => repoUrl(m.file);
+// 中文译名表：罗马音 / 英文形态 → 简体中文（由 tools/build-names-zh.mjs 生成）
+const namesZh = await fetch("./names-zh.json")
+  .then((r) => r.json())
+  .catch(() => ({ bases: {}, variants: {} }));
+// 家具 id → 中文名（tools/build-furniture-zh.mjs 生成），用于互动下拉与家具动画名
+const furnitureZh = await fetch("./furniture-zh.json")
+  .then((r) => r.json())
+  .catch(() => ({}));
+const ZH_BASE = namesZh.bases ?? {};
+const ZH_VARIANT = namesZh.variants ?? {};
+const zhBase = (m) => ZH_BASE[m?.base] ?? m?.base ?? "";
+const zhVariant = (v) => (v ? (ZH_VARIANT[v] ?? v) : "默认");
+// 显示名：优先清单里的 display，其次「中文名（中文形态）」
+const title = (m) => {
+  if (!m) return m;
+  if (m.display) return m.display;
+  const v = m.variant ? zhVariant(m.variant) : "";
+  return v ? `${zhBase(m)}（${v}）` : zhBase(m);
+};
+const iconUrl = (m) => (m?.icon != null ? `./icons/${m.icon}.webp` : null);
+// 侧栏按中文名排序（同一学生的不同形态保持清单里的顺序）
+const collator = new Intl.Collator("zh-Hans-CN");
+const sortedModels = [...models].sort((a, b) => collator.compare(zhBase(a), zhBase(b)));
+// 深链接也能用中文名：中文显示名 → 条目
+const byZhName = new Map();
+for (const m of models) {
+  const t = title(m);
+  if (t && !byZhName.has(t)) byZhName.set(t, m);
+}
+
+const cached = new Set(); // model names fully downloaded
+
+async function refreshCacheState() {
+  // 无痕模式 / 隐私设置下 Cache Storage 可能直接不可用，别让它把整个列表一起搞空
+  let urls = new Set();
+  try {
+    urls = new Set(await cachedUrls());
+  } catch (e) {
+    console.warn("Cache Storage 不可用，跳过已下载标记", e);
+  }
+  cached.clear();
+  for (const m of models) if (urls.has(modelUrl(m))) cached.add(m.name);
+  let text = `${cached.size} 个已下载`;
+  try {
+    const est = await navigator.storage?.estimate?.();
+    if (est?.usage != null) text += ` · ${fmtMB(est.usage)}`;
+  } catch {}
+  $("storage").textContent = text;
+  renderList();
+}
+
+// ---------- selection state ----------
+let current = null;      // model entry being shown
+let motionSrc = null;    // model entry whose animations are used (null = the model's own)
+let pickMode = "model";  // what a click in the list picks: "model", "motion" or "part:<i>" (a furniture participant)
+const partIndex = () => (pickMode.startsWith("part:") ? Number(pickMode.slice(5)) : -1);
+
+function setPickMode(mode) {
+  pickMode = mode;
+  $("tab-model").setAttribute("aria-selected", String(mode === "model"));
+  $("tab-motion").setAttribute("aria-selected", String(mode === "motion"));
+  $("sidebar").classList.toggle("motion-mode", mode === "motion");
+  const part = mode.startsWith("part:") ? cafe?.others[Number(mode.slice(5))] : null;
+  $("pick-hint").textContent = part ? `选择由谁扮演 ${title(part.orig)} 的部分。`
+    : mode === "model" ? "选择要展示的学生。"
+    : `选择 ${current ? title(current) : "模型"} 使用谁的动作。`;
+  renderList();
+}
+$("tab-model").addEventListener("click", () => setPickMode("model"));
+$("tab-motion").addEventListener("click", () => setPickMode("motion"));
+
+// ---------- student list ----------
+// ---------- list filters ----------
+// Interaction tags per model file (furniture / victory / shared); filled in once the interaction data has loaded.
+let modelTags = new Map();
+const FILTER_KEY = "ba-viewer-filters";
+const FILTER_BOXES = ["f-downloaded", "f-furniture", "f-victory", "f-shared", "f-extras"];
+const isNpc = (m) => typeof m.icon === "string" || /\((Boss|Raid)\)$|\bMob$/.test(m.name);
+function filterState() {
+  const s = Object.fromEntries(FILTER_BOXES.map((id) => [id, $(id).checked]));
+  s.type = document.querySelector('input[name="f-type"]:checked')?.value ?? "all";
+  s.sharedSize = Number($("f-shared-size").value) || 2;
+  return s;
+}
+function passesFilters(m, f) {
+  const tags = modelTags.get(m.file);
+  if (f["f-downloaded"] && !cached.has(m.name)) return false;
+  if (f["f-furniture"] && !tags?.furniture) return false;
+  if (f["f-victory"] && !tags?.victory) return false;
+  if (f["f-shared"] && !((tags?.shared ?? 0) >= f.sharedSize)) return false;
+  if (f["f-extras"] && !m.extras?.length) return false;
+  if (f.type === "student" && isNpc(m)) return false;
+  if (f.type === "npc" && !isNpc(m)) return false;
+  return true;
+}
+function syncFilterUi() {
+  const f = filterState();
+  const n = FILTER_BOXES.filter((id) => f[id]).length + (f.type !== "all" ? 1 : 0);
+  $("filter-count").textContent = String(n);
+  $("filter-count").hidden = !n;
+  $("filter-btn").classList.toggle("active", n > 0);
+  $("filter-clear").disabled = !n;
+  try { localStorage.setItem(FILTER_KEY, JSON.stringify(f)); } catch {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem(FILTER_KEY) || "null");
+  if (saved) {
+    for (const id of FILTER_BOXES) $(id).checked = !!saved[id];
+    const r = document.querySelector(`input[name="f-type"][value="${saved.type}"]`);
+    if (r) r.checked = true;
+    if ([2, 3, 4].includes(saved.sharedSize)) $("f-shared-size").value = String(saved.sharedSize);
+  }
+} catch {}
+
+function renderList() {
+  const q = $("search").value.trim().toLowerCase();
+  const filters = filterState();
+  const filtered = FILTER_BOXES.some((id) => filters[id]) || filters.type !== "all";
+  const list = $("list");
+  list.replaceChildren();
+  const part = cafe?.others[partIndex()];
+  const selected = part ? part.entry : pickMode === "model" ? current : (motionSrc ?? current);
+  if (((pickMode === "motion" && current) || part) && !q) {
+    const li = document.createElement("li");
+    const own = document.createElement("button");
+    own.className = "own";
+    own.dataset.own = "1";
+    own.setAttribute("aria-selected", String(part ? part.entry === part.orig : !motionSrc));
+    own.textContent = part ? `使用 ${title(part.orig)}（原本）` : `使用 ${title(current)} 自身的动作`;
+    li.append(own);
+    list.append(li);
+  }
+  let group = null, lastBase = null;
+  for (const m of sortedModels) {
+    if (q && !m.name.toLowerCase().includes(q) && !title(m).toLowerCase().includes(q)) continue;
+    if (!passesFilters(m, filters)) continue;
+    if (m.mergedInto) continue; // same 3D model as another entry; its animations are merged into that one
+    if (m.base !== lastBase) {
+      lastBase = m.base;
+      group = document.createElement("li");
+      group.className = "group";
+      const h = document.createElement("div");
+      h.className = "base";
+      h.textContent = zhBase(m);
+      group.append(h);
+      list.append(group);
+    }
+    const b = document.createElement("button");
+    b.className = "item" + (m === current ? " is-model" : "");
+    b.setAttribute("role", "option");
+    b.setAttribute("aria-selected", String(selected === m && !(pickMode === "motion" && !motionSrc) && !(part && part.entry === part.orig)));
+    b.dataset.name = m.name;
+    let thumb;
+    if (iconUrl(m)) {
+      thumb = document.createElement("img");
+      thumb.src = iconUrl(m);
+      thumb.alt = "";
+      thumb.loading = "lazy";
+      thumb.decoding = "async";
+      thumb.fetchPriority = "low";
+    } else {
+      thumb = document.createElement("span");
+      thumb.textContent = zhBase(m).slice(0, 2);
+    }
+    thumb.className = "thumb";
+    const label = document.createElement("span");
+    label.className = "label";
+    label.textContent = zhVariant(m.variant);
+    b.append(thumb, label);
+    if (pickMode === "motion" && m === current) {
+      const t = document.createElement("span");
+      t.className = "tag";
+      t.textContent = "模型";
+      b.append(t);
+    } else if (pickMode === "model" && m === motionSrc) {
+      const t = document.createElement("span");
+      t.className = "tag";
+      t.textContent = "动作";
+      b.append(t);
+    }
+    const meta = document.createElement("span");
+    meta.className = "meta" + (cached.has(m.name) ? " cached" : "");
+    meta.textContent = cached.has(m.name) ? "已下载" : fmtMB(m.size);
+    b.append(meta);
+    group.append(b);
+  }
+  const shownCount = list.querySelectorAll("button.item").length;
+  $("match-count").textContent = filtered || q ? `${shownCount} 个结果` : `${shownCount} 个学生`;
+  if (!shownCount) {
+    const li = document.createElement("li");
+    li.className = "muted";
+    li.style.padding = "8px";
+    li.textContent = filters["f-downloaded"] && !q && !filtered ? "尚未下载任何模型。" : filtered ? "没有符合筛选条件的学生。" : "没有匹配结果。";
+    list.append(li);
+  }
+}
+$("list").addEventListener("click", (e) => {
+  const i = partIndex();
+  if (e.target.closest("button.own")) {
+    $("sidebar").classList.remove("open");
+    if (i >= 0) { if (cafe?.others[i]) setParticipant(i, cafe.others[i].orig); setPickMode("model"); }
+    else load(current, null);
+    return;
+  }
+  const b = e.target.closest("button.item");
+  if (!b) return;
+  const m = byName.get(b.dataset.name);
+  $("sidebar").classList.remove("open");
+  if (i >= 0) { setParticipant(i, m); setPickMode("model"); }
+  else if (pickMode === "model") load(m, motionSrc);
+  else load(current ?? m, m === current ? null : m);
+});
+// 鼠标在某一行停留 500ms 才预取它的模型：点开时通常已经下载好了，快速划过则不会浪费流量
+const prefetchTimers = new Map();
+const prefetched = new Set();
+function startPrefetch(m) {
+  if (!m || cached.has(m.name) || prefetched.has(m.name) || prefetchTimers.has(m.name)) return;
+  prefetchTimers.set(m.name, setTimeout(async () => {
+    prefetchTimers.delete(m.name);
+    prefetched.add(m.name);
+    try {
+      const r = await fetch(modelUrl(m));
+      if (r.ok) await r.arrayBuffer();
+    } catch {}
+  }, 500));
+}
+function stopPrefetch(m) {
+  const t = m && prefetchTimers.get(m.name);
+  if (t) { clearTimeout(t); prefetchTimers.delete(m.name); }
+}
+$("list").addEventListener("pointerover", (e) => {
+  const b = e.target.closest("button.item");
+  if (b) startPrefetch(byName.get(b.dataset.name));
+});
+$("list").addEventListener("pointerout", (e) => {
+  const b = e.target.closest("button.item");
+  if (b) stopPrefetch(byName.get(b.dataset.name));
+});
+let renderTimer = 0;
+$("search").addEventListener("input", () => {
+  clearTimeout(renderTimer);
+  renderTimer = setTimeout(renderList, 90);
+});
+for (const id of [...FILTER_BOXES, "f-type-all", "f-type-student", "f-type-npc"]) $(id).addEventListener("change", () => { syncFilterUi(); renderList(); });
+// picking a size turns the shared filter on
+$("f-shared-size").addEventListener("change", () => { $("f-shared").checked = true; syncFilterUi(); renderList(); });
+$("filter-btn").addEventListener("click", () => {
+  const open = $("filter-pane").hidden;
+  $("filter-pane").hidden = !open;
+  $("filter-btn").setAttribute("aria-expanded", String(open));
+});
+$("filter-clear").addEventListener("click", () => {
+  for (const id of FILTER_BOXES) $(id).checked = false;
+  $("f-type-all").checked = true;
+  $("f-shared-size").value = "2";
+  syncFilterUi();
+  renderList();
+});
+syncFilterUi();
+// Sidebar: a slide-over on phones ("open"); on wider screens it can be hidden ("side-hidden", remembered).
+const SIDE_KEY = "ba-viewer-sidebar-hidden";
+function setSidebar(show) {
+  $("sidebar").classList.toggle("open", show);
+  $("app").classList.toggle("side-hidden", !show);
+  try { show ? localStorage.removeItem(SIDE_KEY) : localStorage.setItem(SIDE_KEY, "1"); } catch {}
+}
+try { if (localStorage.getItem(SIDE_KEY)) $("app").classList.add("side-hidden"); } catch {}
+// Control panel: can be hidden to see the whole model (remembered).
+const CONTROLS_KEY = "ba-viewer-controls-hidden";
+function setControls(show) {
+  $("app").classList.toggle("controls-hidden", !show);
+  try { show ? localStorage.removeItem(CONTROLS_KEY) : localStorage.setItem(CONTROLS_KEY, "1"); } catch {}
+}
+try { if (localStorage.getItem(CONTROLS_KEY)) $("app").classList.add("controls-hidden"); } catch {}
+$("hide-controls").addEventListener("click", () => setControls(false));
+$("show-controls").addEventListener("click", () => setControls(true));
+$("open-side").addEventListener("click", () => setSidebar(true));
+$("close-side").addEventListener("click", () => setSidebar(false));
+$("chip-model").addEventListener("click", () => { setPickMode("model"); setSidebar(true); $("search").focus(); });
+$("chip-motion").addEventListener("click", () => { setPickMode("motion"); setSidebar(true); $("search").focus(); });
+$("reset-motion").addEventListener("click", () => load(current, null));
+
+// ---------- three.js scene ----------
+const canvas = $("canvas");
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+const scene = new THREE.Scene();
+const BG_KEY = "ba-viewer-bg";
+const BG_DEFAULT = $("bg").defaultValue;
+try {
+  const saved = localStorage.getItem(BG_KEY);
+  if (saved && /^#[0-9a-f]{6}$/i.test(saved)) $("bg").value = saved;
+} catch {}
+scene.background = new THREE.Color($("bg").value);
+const PROPS_KEY = "ba-viewer-props";
+try {
+  const saved = localStorage.getItem(PROPS_KEY);
+  if (["all", "noacc", "none"].includes(saved)) $("props").value = saved;
+} catch {}
+// Keep camera: switching to another student leaves the view as it is (only the first model is framed)
+const KEEP_CAM_KEY = "ba-viewer-keep-camera";
+try { if (localStorage.getItem(KEEP_CAM_KEY) === "0") $("keep-cam").checked = false; } catch {}
+$("keep-cam").addEventListener("change", (e) => {
+  try { e.target.checked ? localStorage.removeItem(KEEP_CAM_KEY) : localStorage.setItem(KEEP_CAM_KEY, "0"); } catch {}
+});
+let framedOnce = false;
+const HALO_KEY = "ba-viewer-halo";
+try {
+  const saved = localStorage.getItem(HALO_KEY);
+  if (["model", "motion", "off"].includes(saved)) $("halo").value = saved;
+} catch {}
+const SHADER_KEY = "ba-viewer-shader";
+try {
+  const saved = localStorage.getItem(SHADER_KEY);
+  if (["toon", "mx", "original"].includes(saved)) $("shader").value = saved;
+} catch {}
+const MX_KEY = "ba-viewer-mx";
+const camera = new THREE.PerspectiveCamera(30, 1, 0.01, 100);
+camera.position.set(0, 1, 4);
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true;
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x9aa6b8, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+sun.position.set(1.5, 3, 2.5);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.bias = -0.0005;
+scene.add(sun, sun.target);
+
+let sunRadius = 3.2;
+const sunCenter = new THREE.Vector3(0, 1, 0);
+const mxState = { ...MX_DEFAULTS };
+try {
+  const saved = JSON.parse(localStorage.getItem(MX_KEY) || "null");
+  if (saved && typeof saved === "object") Object.assign(mxState, saved);
+} catch {}
+function syncSun() {
+  const dir = updateMxLightDirection(mxState.lightAzimuth, mxState.lightElevation);
+  sun.position.copy(sunCenter).addScaledVector(dir, sunRadius);
+  sun.target.position.copy(sunCenter);
+}
+syncSun();
+
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShadowMaterial({ opacity: 0.18 }));
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+const gradientMap = new THREE.DataTexture(new Uint8Array([110, 185, 255]), 3, 1, THREE.RedFormat);
+gradientMap.minFilter = gradientMap.magFilter = THREE.NearestFilter;
+gradientMap.needsUpdate = true;
+
+const outlineUniforms = { uWidth: { value: 1.6 }, uRes: { value: new THREE.Vector2(1, 1) } };
+// Lambert always computes (skinned) object normals, which the outline offset needs; black base + emissive = flat colour
+const outlineMaterial = new THREE.MeshLambertMaterial({ color: 0x000000, emissive: 0x2a2228, side: THREE.BackSide });
+outlineMaterial.onBeforeCompile = (shader) => {
+  Object.assign(shader.uniforms, outlineUniforms);
+  shader.vertexShader = shader.vertexShader
+    .replace("void main() {", "uniform float uWidth;\nuniform vec2 uRes;\nvoid main() {")
+    .replace("#include <project_vertex>", `#include <project_vertex>
+      vec3 oN = normalize(normalMatrix * objectNormal);
+      vec2 cN = (projectionMatrix * vec4(oN, 0.0)).xy;
+      if (dot(cN, cN) > 1e-8) gl_Position.xy += normalize(cN) * (2.0 * uWidth / uRes) * gl_Position.w;`);
+};
+
+function resize() {
+  const { clientWidth: w, clientHeight: h } = $("stage");
+  const panel = $("controls");
+  const ph = panel.offsetHeight ? panel.offsetHeight + 12 : 0; // 0 while hidden
+  camera.setViewOffset(w, h, 0, Math.round(ph / 2), w, h);
+  renderer.setSize(w, h, false);
+  camera.aspect = w / Math.max(h, 1);
+  camera.updateProjectionMatrix();
+  const pr = renderer.getPixelRatio();
+  outlineUniforms.uRes.value.set(w * pr, h * pr);
+  outlineUniforms.uWidth.value = 1.3 * pr;
+}
+const ro = new ResizeObserver(resize);
+ro.observe($("stage"));
+ro.observe($("controls"));
+resize();
+
+// ---------- downloading ----------
+let abortCtl = null;
+// Cache Storage 在无痕窗口 / 禁用了站点数据的浏览器里会直接抛错，
+// 这时退化成「每次都联网」，不要因此把下载整个弄失败。
+async function safeCacheGet(url) {
+  try { return await cacheGet(url); } catch { return undefined; }
+}
+async function safeCachePut(url, blob) {
+  try { await cachePut(url, blob); } catch (e) { console.warn("写入浏览器缓存失败，本次仍可正常使用", e); }
+}
+async function download(m, onProgress, signal) {
+  const url = modelUrl(m);
+  const hit = await safeCacheGet(url);
+  if (hit) return hit.arrayBuffer();
+  requestPersist();
+  // 第一次失败（断网抖动 / 连接被重置）自动重试一次，HTTP 错误不重试
+  const tryFetch = async (target) => {
+    try {
+      return await fetch(target, { signal, priority: "high" });
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      await new Promise((r) => setTimeout(r, 700));
+      return await fetch(target, { signal, priority: "high" });
+    }
+  };
+  let res = null;
+  try {
+    res = await tryFetch(url);
+  } catch (e) {
+    if (signal?.aborted) throw e;
+  }
+  if (!res || !res.ok) {
+    // 没有本地服务（纯静态托管）或代理出错时，直接回源 GitHub
+    res = await tryFetch(upstreamUrl(m.file));
+    if (!res.ok) throw new Error(`GitHub returned HTTP ${res.status}`);
+  }
+  const total = Number(res.headers.get("content-length")) || m.size;
+  const reader = res.body.getReader();
+  const chunks = [];
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    got += value.length;
+    onProgress?.(got, total);
+  }
+  const blob = new Blob(chunks, { type: "model/gltf-binary" });
+  await safeCachePut(url, blob);
+  cached.add(m.name);
+  return blob.arrayBuffer();
+}
+
+// ---------- puppets: one loaded student model, prepared for display ----------
+const PROP_NAME = /weapon|prop|gun|grenade|bomb|book|cake|gamepad|mouse|bag|food|shield|wheelchair|bike|cycle|mount|cockpit|bullet|brush|health|toggle|diary|flowerpot|balloon|parchment|pike|chain|dron|calculator|instrument|tank|truck|car_|drill|turret|rocket|firework|cheer|paper|letter|leaflet|pad|item|coin|ticket|punch|fist|stamp|candy|dessert|pie|milk|hotdog|corndog|hamburger|macaron|bowl|fish|cat|rabbit|telescope|spanner|shuriken|frypan|hipflask|firecracker|gohei|hagoita|dango|tube|tapwater|haniwa|pillow|parts|platform|map_|banana|seahouse|hive|magazine|amp|bass|mike|ex\d|trail|star/i;
+const BODY_NAME = /body|face|hair|eyemouth|eyebrow|^mouth_|halo|_eye|_mesh$/i;
+// "Mouth_401", and a second body's own set as "Mouth2_401" (Shigure (Hot Spring)'s cut-in body, Tsukuyo's disguise)
+const MOUTH = /^Mouth\d*_(\d+(?:_Flipped)?)$/i;
+
+function isProp(o) {
+  const mats = [o.material].flat().map((m) => m?.name ?? "").join(" ");
+  if (MOUTH.test(o.name) || /halo/i.test(o.name)) return false;
+  if (PROP_NAME.test(o.name) && !/body|face|hair/i.test(o.name)) return true;
+  return !BODY_NAME.test(o.name + " " + mats);
+}
+
+// Some meshes have triangles wound against their own vertex normals (e.g. much of Saori (Dress)'s skirt).
+// The game lights by the normals alone, but three.js flips the normal of a triangle seen from its back,
+// so those triangles were lit from the inside and came out dark or flat. Turn them round to match.
+const rewound = new WeakSet();
+function matchWindingToNormals(geo) {
+  const idx = geo.index, pos = geo.attributes.position, nrm = geo.attributes.normal;
+  if (!idx || !nrm || rewound.has(geo)) return;
+  rewound.add(geo);
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), n = new THREE.Vector3(), t = new THREE.Vector3();
+  let flipped = 0;
+  for (let i = 0; i + 2 < idx.count; i += 3) {
+    const i0 = idx.getX(i), i1 = idx.getX(i + 1), i2 = idx.getX(i + 2);
+    a.fromBufferAttribute(pos, i0); b.fromBufferAttribute(pos, i1); c.fromBufferAttribute(pos, i2);
+    const face = c.sub(b).cross(a.sub(b)); // (c - b) x (a - b): three.js's front-face normal
+    n.fromBufferAttribute(nrm, i0).add(t.fromBufferAttribute(nrm, i1)).add(t.fromBufferAttribute(nrm, i2));
+    if (face.dot(n) < 0) { idx.setX(i + 1, i2); idx.setX(i + 2, i1); flipped++; }
+  }
+  if (flipped) idx.needsUpdate = true;
+}
+
+function makePuppet(gltf, entry) {
+  const root = gltf.scene;
+  root.updateMatrixWorld(true);
+  const bones = new Map(); // name -> bone
+  const rest = new Map();  // bone -> rest transforms (local + world), captured before any animation
+  root.traverse((o) => {
+    if (!o.isBone || bones.has(o.name)) return;
+    bones.set(o.name, o);
+    rest.set(o, {
+      p: o.position.clone(), q: o.quaternion.clone(), s: o.scale.clone(),
+      wp: o.getWorldPosition(new THREE.Vector3()), wq: o.getWorldQuaternion(new THREE.Quaternion()),
+      w: o.matrixWorld.clone(), pw: o.parent ? o.parent.matrixWorld.clone() : new THREE.Matrix4(),
+    });
+  });
+  const head = bones.get("Bip001_Head");
+  const feet = ["Bip001_L_Foot", "Bip001_R_Foot"].map((n) => bones.get(n)).filter(Boolean);
+  const floor = feet.length ? Math.min(...feet.map((f) => rest.get(f).wp.y)) : 0;
+  const height = head ? Math.max(0.01, rest.get(head).wp.y - floor) : 1;
+
+  const p = { entry, root, bones, rest, height, floor, mixer: new THREE.AnimationMixer(root), clips: gltf.animations,
+              toonables: [], outlines: [], props: [], mouths: new Map(), haloMeshes: [], haloRoots: [], optional: [],
+              accessories: [],
+              head, hips: bones.get("Bip001_Pelvis") };
+  const meshes = [];
+  const underHalo = (o) => { for (let a = o; a && a !== root; a = a.parent) if (/halo/i.test(a.name)) return true; return false; };
+  root.traverse((o) => {
+    if (o.isMesh) meshes.push(o);
+    if (o.isMesh && !o.userData.isOutline && underHalo(o)) p.haloMeshes.push(o);
+    // the top of each halo branch (usually a node hanging off the head bone)
+    if (/halo/i.test(o.name) && !underHalo(o.parent) && !o.isSkinnedMesh) p.haloRoots.push({ obj: o, parent: o.parent });
+  });
+  for (const o of meshes) matchWindingToNormals(o.geometry);
+  // alternate copies of body parts (e.g. Kisaki's Body02) stay hidden; drawing both breaks the model.
+  // They still get materials and outlines, for clips that switch to them (see applyAlternates).
+  p.alternates = hideAlternateParts(root, meshes);
+  for (const o of [...meshes]) {
+    if (MOUTH.test(o.name) || underHalo(o) || o.userData.alternate) continue;
+    // props: only their equipment parts become accessories (Ui (Swimsuit)'s suitcase, not her mug)
+    const fromProp = isProp(o);
+    const acc = splitAccessories(o, fromProp, ACCESSORY_BONES[entry.name]);
+    // equipment cut from a prop (Serina (Christmas)'s gift bag, Ui (Swimsuit)'s suitcase) is still part
+    // of that prop: in a motion swap it's hidden with the model's other props (see applyOptionalProps)
+    if (acc) acc.userData.fromProp = fromProp;
+    if (acc === o) p.accessories.push(o); // a whole mesh of equipment
+    else if (acc) { meshes.push(acc); p.accessories.push(acc); }
+  }
+  const mouthSets = new Map(); // "Mouth" / "Mouth2" -> code -> mesh
+  for (const o of meshes) {
+    o.castShadow = true;
+    o.frustumCulled = false;
+    const m = o.name.match(MOUTH);
+    if (m && o.morphTargetInfluences) {
+      const set = o.name.slice(0, o.name.indexOf("_"));
+      if (!mouthSets.has(set)) mouthSets.set(set, new Map());
+      mouthSets.get(set).set(m[1], o);
+      // mouth quads lie exactly on the face, so whichever is drawn last wins; three.js orders them by
+      // distance, which put Hasumi's face over her mouth. Always draw mouths after the face.
+      o.renderOrder = 1;
+    }
+    else if (!o.userData.accessory && !o.userData.alternate && isProp(o)) p.props.push(o);
+    const src = o.material;
+    const isHalo = underHalo(o) || /halo/i.test(src.name + " " + o.name);
+    const mxPart = classifyMxPart(o, src, Boolean(m), isHalo);
+    o.userData.origMat = src;
+    o.userData.toonMat = toonFor(src, isHalo);
+    o.userData.mxPart = mxPart;
+    o.userData.mxMat = createMxMaterial(src, mxPart);
+    p.toonables.push(o);
+    const faceDetail = src.alphaTest > 0 || src.transparent || /eye|mouth|brow|halo/i.test(src.name + " " + o.name);
+    if (!faceDetail) p.outlines.push(addOutline(o, src, mxPart));
+  }
+  // Several mouth sets: each belongs to the body skinned to the same skeleton. The set on the shown body is the
+  // main one (mouth menu, motion swap); the others follow the animation too and are hidden with their body.
+  p.mouthExtras = [];
+  if (mouthSets.size > 1) {
+    const sameSkin = (a, b) => a.skeleton && b.skeleton && a.skeleton.bones.length === b.skeleton.bones.length &&
+      a.skeleton.bones.every((x, i) => x === b.skeleton.bones[i]);
+    const bodies = meshes.filter((b) => b.isSkinnedMesh && !MOUTH.test(b.name) && !b.userData.isOutline &&
+      b.geometry.attributes.position.count > 500).sort((a, b) => b.geometry.attributes.position.count - a.geometry.attributes.position.count);
+    let main = null;
+    for (const set of mouthSets.values()) {
+      const quad = set.values().next().value;
+      const body = bodies.find((b) => sameSkin(b, quad)) ?? null;
+      for (const o of set.values()) o.userData.mouthBody = body;
+      if (!main && body && !body.userData.alternate) main = set;
+    }
+    main ??= mouthSets.values().next().value;
+    p.mouths = main;
+    for (const set of mouthSets.values()) if (set !== main) for (const [code, o] of set) p.mouthExtras.push([code, o]);
+  } else if (mouthSets.size) p.mouths = mouthSets.values().next().value;
+
+  // Optional props (marked in the GLB extras, e.g. Hoshino's shield) only appear while the playing
+  // clip animates their own bones.
+  for (const o of meshes) {
+    if (o.userData.alternate) continue; // shown only by applyAlternates
+    let optRoot = null;
+    for (let a = o; a && a !== root; a = a.parent) if (a.userData?.optional) { optRoot = a; break; }
+    if (!optRoot) continue;
+    const targets = new Set();
+    for (let a = o; a && a !== optRoot.parent; a = a.parent) if (a.name) targets.add(a.name);
+    for (const b of o.skeleton?.bones ?? []) {
+      for (let a = b; a?.isBone && !isBodyBone(a); a = a.parent) targets.add(a.name);
+    }
+    p.optional.push({ mesh: o, targets });
+  }
+  p.squash = meshes.map(squashSwitch).filter(Boolean);
+  p.switchParts = buildSwitchParts(root, meshes);
+  p.switchDefaults = new Map();
+  const groups = p.switchParts.map(({ plain, full }) => [...plain.meshes, ...full.meshes]);
+  const members = groups.flat();
+  for (const group of groups) {
+    // Only drive morphs for an unambiguous pair. Other switches keep their existing visibility rules.
+    if (group.some((m) => members.indexOf(m) !== members.lastIndexOf(m))) continue;
+    for (const mesh of group) {
+      if (isCollapseSwitch(mesh)) p.switchDefaults.set(mesh, mesh.morphTargetInfluences[0]);
+    }
+  }
+  return p;
+}
+
+// Some clips switch off part of a mesh with a morph target that squashes those triangles into one point
+// (weight 1), e.g. Serika (New Year)'s Exs, Hoshino (Swimsuit)'s battle clips, Hatsune Miku's Vital_Retreat.
+// Skinning then pulls the point apart again into long shards. Find those triangles once, and while their
+// morph is fully on, leave them out of what's drawn (the outline shares the geometry, so it follows).
+const squashed = new WeakSet();
+function squashSwitch(o) {
+  const geo = o.geometry, pos = geo.attributes.position, targets = geo.morphAttributes?.position, idx = geo.index;
+  if (!idx || !targets?.length || !o.morphTargetInfluences || MOUTH.test(o.name) || squashed.has(geo)) return null;
+  squashed.add(geo);
+  const v = new THREE.Vector3(), b = new THREE.Vector3(), sets = [];
+  targets.forEach((t, k) => {
+    const keys = new Array(pos.count), count = new Map();
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(t, i);
+      b.fromBufferAttribute(pos, i);
+      if (geo.morphTargetsRelative) { if (v.lengthSq() < 1e-12) continue; v.add(b); }
+      else if (v.distanceToSquared(b) < 1e-12) continue; // not moved by this morph
+      const key = `${v.x.toFixed(4)},${v.y.toFixed(4)},${v.z.toFixed(4)}`;
+      keys[i] = key;
+      count.set(key, (count.get(key) ?? 0) + 1);
+    }
+    const tris = new Set();
+    for (let i = 0; i + 2 < idx.count; i += 3) {
+      const key = keys[idx.getX(i)];
+      if (key && key === keys[idx.getX(i + 1)] && key === keys[idx.getX(i + 2)] && count.get(key) >= 12) tris.add(i / 3);
+    }
+    if (tris.size >= 10) sets.push({ k, tris });
+  });
+  if (!sets.length) return null;
+  return { mesh: o, geo, sets, full: idx.array.slice(), cache: new Map(), state: "" };
+}
+// every frame: rewrite the index without the triangles whose switch is on (only when that changes)
+function applySquash(p) {
+  for (const s of p?.squash ?? []) {
+    const w = s.mesh.morphTargetInfluences;
+    let state = "";
+    for (const { k } of s.sets) state += w[k] > 0.999 ? "1" : "0";
+    if (state === s.state) continue;
+    s.state = state;
+    let kept = s.cache.get(state);
+    if (!kept) {
+      const off = s.sets.filter((_, i) => state[i] === "1");
+      if (!off.length) kept = s.full;
+      else {
+        const list = [];
+        for (let t = 0; t * 3 < s.full.length; t++) {
+          if (!off.some((x) => x.tris.has(t))) list.push(s.full[t * 3], s.full[t * 3 + 1], s.full[t * 3 + 2]);
+        }
+        kept = new s.full.constructor(list);
+      }
+      s.cache.set(state, kept);
+    }
+    s.geo.index.array.set(kept);
+    s.geo.index.needsUpdate = true;
+    s.geo.setDrawRange(0, kept === s.full ? Infinity : kept.length);
+  }
+}
+
+// ---------- per-animation body variants ----------
+// Arisu (Battle) carries two whole bodies, both tagged "switchN": a plain one (CH0334_Body) and one with her
+// battle gear (CH0334_Arms_Body). The game shows the plain body in cafe clips and the geared one in battle
+// clips; drawn together they poke through each other. The files don't say which clip uses which, so:
+// a switch part with no bones of its own that mostly sits on another switch part is the "plain" variant,
+// shown alone in Cafe_* clips, hidden in battle clips (Normal_, Formation_, Exs…), and both are drawn in
+// any other clip (e.g. the Carrier clips).
+function buildSwitchParts(root, meshes) {
+  const isSwitch = (o) => Object.keys(o.userData ?? {}).some((k) => /^switch\d+$/.test(k));
+  const parts = [];
+  root.traverse((node) => {
+    if (!isSwitch(node)) return;
+    const own = [];
+    node.traverse((o) => { if (o.isSkinnedMesh && !o.userData.isOutline && !o.userData.alternate && !MOUTH.test(o.name)) own.push(o); });
+    if (own.length) parts.push({ node, own, meshes: meshes.filter((m) => own.includes(m) || own.includes(m.userData.source)) });
+  });
+  // only whole-body alternates count: the geared partner must span most of the model's height (Arisu's
+  // geared body does; Ibuki's two faces, also switch-marked, don't)
+  const heightOf = (list) => {
+    const box = new THREE.Box3(), v = new THREE.Vector3();
+    for (const m of list) {
+      const pos = m.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i++) box.expandByPoint(v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld));
+    }
+    return box.isEmpty() ? 0 : box.max.y - box.min.y;
+  };
+  const modelHeight = new THREE.Box3().setFromObject(root).getSize(new THREE.Vector3()).y;
+  const pairs = [];
+  for (const plain of parts) {
+    const mine = new Set(plain.own.flatMap(bonesUsedBy));
+    for (const full of parts) {
+      if (full === plain) continue;
+      if (heightOf(full.own) < 0.6 * modelHeight) continue;
+      const theirs = new Set(full.own.flatMap(bonesUsedBy));
+      if ([...mine].some((b) => !theirs.has(b))) continue; // plain must use only bones the full one uses
+      if (overlapShare(plain.own, full.own) >= 0.6) pairs.push({ plain, full });
+    }
+  }
+  return pairs;
+}
+// share of a group's vertices (sampled) lying within 3 mm of another group's vertices, in rest pose
+function overlapShare(group, others) {
+  const CELL = 0.003, v = new THREE.Vector3(), grid = new Map();
+  const key = (x, y, z) => `${x},${y},${z}`;
+  for (const m of others) {
+    const pos = m.geometry.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld);
+      const k = key(Math.round(v.x / CELL), Math.round(v.y / CELL), Math.round(v.z / CELL));
+      let list = grid.get(k);
+      if (!list) grid.set(k, (list = []));
+      list.push(v.x, v.y, v.z);
+    }
+  }
+  let total = 0, near = 0;
+  for (const m of group) {
+    const pos = m.geometry.attributes.position;
+    const stride = Math.max(1, Math.floor(pos.count / 300));
+    for (let i = 0; i < pos.count; i += stride) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld);
+      total++;
+      const cx = Math.round(v.x / CELL), cy = Math.round(v.y / CELL), cz = Math.round(v.z / CELL);
+      let hit = false;
+      for (let dx = -1; dx <= 1 && !hit; dx++) for (let dy = -1; dy <= 1 && !hit; dy++) for (let dz = -1; dz <= 1 && !hit; dz++) {
+        const list = grid.get(key(cx + dx, cy + dy, cz + dz));
+        if (!list) continue;
+        for (let q = 0; q < list.length; q += 3) {
+          const ex = list[q] - v.x, ey = list[q + 1] - v.y, ez = list[q + 2] - v.z;
+          if (ex * ex + ey * ey + ez * ez < CELL * CELL) { hit = true; break; }
+        }
+      }
+      if (hit) near++;
+    }
+  }
+  return total ? near / total : 0;
+}
+// A hidden alternate is shown while the playing clip drives its morph-target switch (weight 1 = collapsed),
+// e.g. Tsukuyo's Victory_*_Random clips, which swap her body for her tree disguise. Outside those clips the
+// game never shows it, and its unswitched morph would draw it on top of the model.
+function applyAlternates() {
+  const alts = model?.alternates ?? [];
+  if (!alts.length) return;
+  const driven = new Set();
+  // with a motion swap the clip drives the other student's meshes, not these
+  for (const t of (!swap && action?.getClip().tracks) || []) {
+    const { nodeName, propertyName } = THREE.PropertyBinding.parseTrackName(t.name);
+    if (propertyName === "morphTargetInfluences") driven.add(nodeName);
+  }
+  for (const m of alts) m.userData.altDriven = driven.has(m.name);
+  updateAlternates();
+}
+// every frame: a driven alternate is drawn only while its switch is on. Collapsed (weight 1), its vertices
+// meet in the rest pose but skinning pulls them apart again into shards, so don't draw it at all.
+function updateAlternates() {
+  for (const m of model?.alternates ?? []) {
+    const k = m.userData.collapseMorph ??= collapsingMorph(m.geometry);
+    m.visible = !!m.userData.altDriven && !(k >= 0 && m.morphTargetInfluences?.[k] > 0.999);
+  }
+}
+// A single position morph can be a visibility switch: at weight 1 every vertex coincides.
+// Leave expression and shape morphs under their normal animation controls.
+function isCollapseSwitch(mesh) {
+  const g = mesh.geometry, pos = g.attributes.position, targets = g.morphAttributes.position;
+  if (mesh.morphTargetInfluences?.length !== 1 || targets?.length !== 1 || !pos ||
+      pos.count < 3 || targets[0].count !== pos.count) return false;
+  const span = new THREE.Box3().setFromBufferAttribute(pos).getSize(new THREE.Vector3()).length();
+  if (!Number.isFinite(span) || span < 1e-5) return false;
+  const limit = 1e-6 * Math.max(1, span);
+  const box = new THREE.Box3(), v = new THREE.Vector3(), base = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(targets[0], i);
+    if (g.morphTargetsRelative) v.add(base.fromBufferAttribute(pos, i));
+    box.expandByPoint(v);
+  }
+  return box.getSize(v).length() <= limit;
+}
+
+function applySwitchParts() {
+  const pairs = model?.switchParts ?? [];
+  if (!pairs.length) return;
+  const setHidden = (part, hide, selected) => {
+    for (const m of part.meshes) {
+      let hidden = hide;
+      if (swap && model.switchDefaults.has(m)) {
+        // The borrowed clip drives the donor. Use the source mesh's authored default for
+        // unclassified clips, including on accessory geometry split from that mesh.
+        const rest = model.switchDefaults.get(m.userData.source ?? m);
+        if (rest !== undefined) {
+          const weight = selected ? 0 : rest;
+          m.morphTargetInfluences[0] = weight;
+          hidden ||= Math.abs(weight - 1) < 1e-6;
+        }
+      }
+      m.userData.switchHidden = hidden;
+      m.visible = !hidden;
+    }
+  };
+  // cafe clips: plain body only; battle clips: geared body only; anything else (e.g. the Carrier clips):
+  // both, as their own file draws them
+  const name = action ? action.getClip().name : "";
+  const cafe = /^Cafe/i.test(name);
+  const battle = /^(Normal|Kneel|Stand|Move|Formation|Exs|Victory|Vital|Tactical)/i.test(name);
+  for (const { plain, full } of pairs) { setHidden(plain, battle, cafe); setHidden(full, cafe, battle); }
+  step(0);
+}
+const isBodyBone = (b) => /^Bip001/i.test(b.name) && !/weapon/i.test(b.name);
+
+// Some models carry alternate copies of a body part (Kisaki's Body02 vs Body01, Niko's Hand02 vs Hand01, …).
+// The game shows one or the other; the files only mark them with a "switchN" extra and don't say when.
+// A switch-marked part that uses no bones of its own and sits on top of another part (>= 80% of its
+// vertices within 3 mm of it) is such an alternate, so it's hidden. Returns the hidden meshes.
+// "CH0139_Body02" and "CH0139_Body_3" (the loader's de-duplicated primitive) both -> "CH0139_Body"
+function stemOf(o) {
+  const n = (o.isMesh && o.parent && !o.parent.isBone && o.parent.type === "Group" && o.parent.name ? o.parent.name : o.name);
+  return n.replace(/_\d+$/, "").replace(/\d+(?=(?:_Mesh|_Outline)?$)/i, "");
+}
+function partNumber(o) {
+  const n = (o.isMesh && o.parent?.type === "Group" && o.parent.name && !o.parent.isBone ? o.parent.name : o.name).replace(/_\d+$/, "");
+  const m = n.match(/(\d+)(?:_Mesh|_Outline)?$/i);
+  return m ? Number(m[1]) : 0;
+}
+function hideAlternateParts(root, meshes) {
+  const isSwitch = (o) => Object.keys(o.userData ?? {}).some((k) => /^switch\d+$/.test(k));
+  const nodes = [];
+  root.traverse((o) => { if (isSwitch(o)) nodes.push(o); });
+  const hidden = [];
+  const v = new THREE.Vector3();
+  const usedBones = (ms) => {
+    const set = new Set();
+    for (const m of ms) {
+      if (!m.isSkinnedMesh) continue;
+      const si = m.geometry.attributes.skinIndex, sw = m.geometry.attributes.skinWeight;
+      for (let i = 0; i < si.count; i++) {
+        for (let c = 0; c < si.itemSize; c++) if (sw.getComponent(i, c) > 0.01) set.add(m.skeleton.bones[si.getComponent(i, c)]);
+      }
+    }
+    return set;
+  };
+  const CELL = 0.003;
+  const key = (x, y, z) => `${Math.round(x / CELL)},${Math.round(y / CELL)},${Math.round(z / CELL)}`;
+  for (const node of nodes) {
+    const group = [];
+    node.traverse((o) => { if (o.isMesh && !MOUTH.test(o.name)) group.push(o); });
+    if (!group.length) continue;
+    const others = meshes.filter((m) => !group.includes(m) && !MOUTH.test(m.name));
+    const mine = usedBones(group), theirs = usedBones(others);
+    if ([...mine].some((b) => !theirs.has(b))) continue; // has bones of its own: a real part
+    // its twin: same name apart from the number (Body02 ~ Body01, Hand02_Mesh ~ Hand01_Mesh, Face01_Outline ~ Face_Outline)
+    // the alternate is the higher-numbered twin (Body02 over Body01, Face01_Outline over Face_Outline)
+    const twins = others.filter((m) => stemOf(m) === stemOf(node));
+    if (!twins.length || partNumber(node) <= Math.min(...twins.map(partNumber))) continue;
+    // spatial hash of the other parts' vertices (cell = 3 mm), to measure real distances below
+    const grid = new Map();
+    for (const m of twins) {
+      const pos = m.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld);
+        const k = key(v.x, v.y, v.z);
+        let list = grid.get(k);
+        if (!list) grid.set(k, (list = []));
+        list.push(v.x, v.y, v.z);
+      }
+    }
+    let total = 0, near = 0;
+    for (const m of group) {
+      const pos = m.geometry.attributes.position;
+      const stride = Math.max(1, Math.floor(pos.count / 300));
+      for (let i = 0; i < pos.count; i += stride) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld);
+        total++;
+        const cx = Math.round(v.x / CELL), cy = Math.round(v.y / CELL), cz = Math.round(v.z / CELL);
+        let hit = false;
+        for (let dx = -1; dx <= 1 && !hit; dx++) for (let dy = -1; dy <= 1 && !hit; dy++) for (let dz = -1; dz <= 1 && !hit; dz++) {
+          const list = grid.get(`${cx + dx},${cy + dy},${cz + dz}`);
+          if (!list) continue;
+          for (let q = 0; q < list.length; q += 3) {
+            const ex = list[q] - v.x, ey = list[q + 1] - v.y, ez = list[q + 2] - v.z;
+            if (ex * ex + ey * ey + ez * ez < CELL * CELL) { hit = true; break; }
+          }
+        }
+        if (hit) near++;
+      }
+    }
+    if (total && near / total >= 0.8) {
+      for (const m of group) { m.visible = false; m.userData.alternate = true; hidden.push(m); }
+    }
+  }
+  // A few models contain a whole second body (Shigure (Hot Spring)'s cut-in body, Tsukuyo's tree disguise).
+  // If more than one part carries a face plus hair/body, keep the plain "…_Body" one and hide the rest.
+  const partOf = (m) => (m.parent?.type === "Group" && m.parent.name && !m.parent.isBone ? m.parent : m);
+  const bodies = new Map();
+  for (const m of meshes) {
+    if (hidden.includes(m) || MOUTH.test(m.name)) continue;
+    const part = partOf(m);
+    const list = bodies.get(part) ?? [];
+    list.push(m);
+    bodies.set(part, list);
+  }
+  const vertsOf = (ms) => ms.reduce((n, m) => n + m.geometry.attributes.position.count, 0);
+  let full = [...bodies].filter(([, ms]) => {
+    const mats = ms.map((m) => m.material?.name ?? "");
+    return mats.some((n) => /_Face\d*$/i.test(n)) && mats.some((n) => /_(Hair|Body)\d*$/i.test(n));
+  });
+  // a second *body* is big and spans head to feet; face/hair pieces (e.g. Ibuki's face mesh) are ordinary parts
+  const spansBody = (ms) => {
+    const names = [...usedBones(ms)].map((b) => b.name);
+    return names.some((n) => /head/i.test(n)) && names.some((n) => /foot/i.test(n));
+  };
+  const biggest = Math.max(0, ...full.map(([, ms]) => vertsOf(ms)));
+  full = full.filter(([, ms]) => vertsOf(ms) >= biggest * 0.3 && spansBody(ms));
+  if (full.length > 1) {
+    const plain = (part) => /_Body$/i.test(stemOf(part)) && !/cut-?in/i.test(part.name);
+    const keep = full.find(([part]) => plain(part)) ?? full[0];
+    for (const [part, ms] of full) {
+      if (part === keep[0]) continue;
+      for (const m of ms) { m.visible = false; m.userData.alternate = true; hidden.push(m); }
+    }
+  }
+  return hidden;
+}
+
+// Accessories baked into a body mesh (e.g. Shokuhou Misaki's bag): triangles skinned only to bones that
+// hang off the model's root instead of the body skeleton. They're split into their own mesh so they can be
+// hidden. Returns the new mesh, or null if the mesh has none.
+// equipmentOnly (for props): only parts on equipment bones are taken, so a prop that shares a mesh with
+// equipment keeps the rest (Ui (Swimsuit)'s mug stays a prop, her suitcase becomes an accessory)
+// Extra bones that belong to a student's accessory though their names don't say so: Serina (Christmas)'s
+// bell sits in her gift bag but hangs off its own bone_bell, beside bone_gift_bag.
+const ACCESSORY_BONES = {
+  "Serina (Christmas)": /^bone_bell/i,
+};
+function splitAccessories(o, equipmentOnly = false, extra = null) {
+  if (!o.isSkinnedMesh) return null;
+  // clothing can also hang off the root (dress panels, coats, scarves, shoes): never treat it as an accessory
+  const CLOTHING = /dress|coat|scarf|shoe|skirt|cloth|cape|ribbon|tail|sleeve|hair|hood|collar|tie/i;
+  // equipment worn on the body: bags/backpacks, a back rig like Arisu (Battle)'s gear (wings, cannons),
+  // or Himari's wheelchair (bone_wheelchair, bone_wheel_L/R)
+  const EQUIPMENT = /gearbody|backpack|bag|jetpack|wheel/i;
+  const equipmentBone = (n) => EQUIPMENT.test(n) || !!extra?.test(n);
+  const isEquipment = (b) => { for (let a = b; a?.isBone; a = a.parent) if (equipmentBone(a.name)) return true; return false; };
+  const detached = o.skeleton.bones.map((b) => {
+    if (equipmentOnly) return isEquipment(b);
+    for (let a = b; a?.isBone; a = a.parent) {
+      if (equipmentBone(a.name)) return true; // first: "wheelchair" contains "hair"
+      if (CLOTHING.test(a.name) || /weapon/i.test(a.name)) return false;
+      if (/^Bip001/i.test(a.name)) return false;
+    }
+    return true;
+  });
+  if (!detached.some(Boolean)) return null;
+  const g = o.geometry, si = g.attributes.skinIndex, sw = g.attributes.skinWeight;
+  const onDetached = new Uint8Array(si.count);
+  for (let i = 0; i < si.count; i++) {
+    let w = 0;
+    for (let c = 0; c < si.itemSize; c++) if (detached[si.getComponent(i, c)]) w += sw.getComponent(i, c);
+    onDetached[i] = w > 0.999 ? 1 : 0;
+  }
+  const index = g.index ? Array.from(g.index.array) : Array.from({ length: si.count }, (_, i) => i);
+  const keep = [], take = [];
+  for (let t = 0; t + 2 < index.length; t += 3) {
+    const tri = [index[t], index[t + 1], index[t + 2]];
+    (tri.every((v) => onDetached[v]) ? take : keep).push(...tri);
+  }
+  if (!take.length) return null; // nothing to split
+  if (!keep.length) {
+    // the whole mesh is detached: a separate piece of equipment (Himari (Battle)'s wheelchair) becomes an
+    // accessory as it is; anything else (weapons, props on their own bones) stays as it was
+    const used = new Set();
+    for (let i = 0; i < si.count; i++) for (let c = 0; c < si.itemSize; c++) if (sw.getComponent(i, c) > 0) used.add(si.getComponent(i, c));
+    if (![...used].some((j) => isEquipment(o.skeleton.bones[j]))) return null;
+    o.userData.accessory = true;
+    return o;
+  }
+  const part = new THREE.BufferGeometry();
+  for (const [k, v] of Object.entries(g.attributes)) part.setAttribute(k, v);
+  part.morphAttributes = g.morphAttributes;
+  part.morphTargetsRelative = g.morphTargetsRelative;
+  part.setIndex(take);
+  g.setIndex(keep);
+  const mesh = new THREE.SkinnedMesh(part, o.material);
+  mesh.name = o.name + "_accessory";
+  mesh.bind(o.skeleton, o.bindMatrix);
+  mesh.bindMode = o.bindMode;
+  mesh.position.copy(o.position); mesh.quaternion.copy(o.quaternion); mesh.scale.copy(o.scale);
+  // share the morph weights, so clips that switch the source mesh off (weight 1 = collapsed) switch this too
+  if (o.morphTargetInfluences) { mesh.morphTargetInfluences = o.morphTargetInfluences; mesh.morphTargetDictionary = o.morphTargetDictionary; }
+  mesh.userData.accessory = true;
+  mesh.userData.source = o;
+  o.parent.add(mesh);
+  return mesh;
+}
+const clipNodes = new WeakMap();
+function nodesOf(clip) {
+  let set = clipNodes.get(clip);
+  if (!set) {
+    set = new Set(clip.tracks.map((t) => THREE.PropertyBinding.parseTrackName(t.name).nodeName));
+    clipNodes.set(clip, set);
+  }
+  return set;
+}
+// Props option: "all", "noacc" (hide accessories like bags), "none" (also hide weapons/held props).
+function applyOptionalProps() {
+  const d = driver();
+  if (!d) return;
+  propsFor(d, model, swap, $("props").value, action?.getClip());
+}
+// d = the puppet playing the clip, model = the one shown (the same without a swap)
+function propsFor(d, model, swap, mode, clip) {
+  const nodes = clip ? nodesOf(clip) : new Set();
+  const optional = new Set(d.optional.map((x) => x.mesh));
+  for (const o of d.props) if (!optional.has(o)) o.visible = mode !== "none" && !o.userData.switchHidden;
+  for (const { mesh, targets } of d.optional) {
+    const allowed = (!swap || d.props.includes(mesh)) && !(mode === "none" && d.props.includes(mesh));
+    let hit = false;
+    for (const n of targets) if (nodes.has(n)) { hit = true; break; }
+    mesh.visible = allowed && hit && !mesh.userData.switchHidden;
+  }
+  // the other student's motion can't hold the model's props, so prop-made accessories go with them;
+  // the motion student's own prop-made accessories (Serina (Christmas)'s gift bag) come with its props
+  for (const o of model.accessories) o.visible = mode === "all" && !o.userData.switchHidden && !(swap && o.userData.fromProp);
+  if (swap) for (const o of swap.donor.accessories) o.visible = mode === "all" && !!o.userData.fromProp && !o.userData.switchHidden;
+}
+
+// Eye bones (eyelids, eye shapes): their movement is mapped through head space and scaled by eye size.
+const EYE_BONE = /^(?:bip001)?(?:eye[lr][12]?|boneeyed[lr](?:01|02)?)$/;
+const normName = (n) => n.toLowerCase().replace(/[^a-z0-9]/g, "");
+function eyeSize(p, side) {
+  const inv = p.rest.get(p.head).w.clone().invert();
+  const box = new THREE.Box3();
+  for (const [name, b] of p.bones) {
+    const n = normName(name);
+    if (EYE_BONE.test(n) && new RegExp(`eyed?${side}`).test(n)) box.expandByPoint(p.rest.get(b).wp.clone().applyMatrix4(inv));
+  }
+  return box.isEmpty() ? null : box.getSize(new THREE.Vector3());
+}
+
+function toonFor(src, unlit) {
+  const t = new (unlit ? THREE.MeshBasicMaterial : THREE.MeshToonMaterial)({
+    map: src.map ?? null,
+    color: src.color?.clone() ?? new THREE.Color(1, 1, 1),
+    ...(unlit ? {} : { gradientMap }),
+    side: src.side, transparent: src.transparent, alphaTest: src.alphaTest, depthWrite: src.depthWrite,
+  });
+  t.name = src.name;
+  return t;
+}
+
+// Bones that actually move a skinned mesh's vertices.
+function bonesUsedBy(m) {
+  const set = new Set();
+  const si = m.geometry.attributes.skinIndex, sw = m.geometry.attributes.skinWeight;
+  if (!si || !sw) return [];
+  for (let i = 0; i < si.count; i++) {
+    for (let c = 0; c < si.itemSize; c++) if (sw.getComponent(i, c) > 0.01) set.add(m.skeleton.bones[si.getComponent(i, c)]);
+  }
+  return [...set];
+}
+
+// The game "hides" props in some clips by shrinking their bones to ~0 (e.g. Saten Ruiko's bat, phone and
+// bread in her cafe animations). The mesh collapses to a point, but our outlines are pushed out by a fixed
+// number of screen pixels, so a collapsed part still drew a small dark ring. Hide those outlines.
+function hideCollapsedOutlines(p) {
+  const show = $("outline").checked;
+  for (const l of p.outlines) {
+    const bones = l.userData.bones;
+    if (!bones?.length) continue;
+    let collapsed = bones.every((b) => b.matrixWorld.getMaxScaleOnAxis() < 0.05 * (b.userData.restScale || 1));
+    const k = l.userData.collapseMorph;
+    if (k >= 0 && l.morphTargetInfluences?.[k] > 0.999) collapsed = true;
+    l.visible = show && !collapsed;
+  }
+}
+
+// index of a morph target that squashes the whole mesh to a point (a show/hide switch), or -1
+function collapsingMorph(geo) {
+  const pos = geo.attributes.position, targets = geo.morphAttributes?.position;
+  if (!targets) return -1;
+  const box = new THREE.Box3(), v = new THREE.Vector3(), d = new THREE.Vector3();
+  for (let k = 0; k < targets.length; k++) {
+    box.makeEmpty();
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(targets[k], i);
+      if (geo.morphTargetsRelative) v.add(d.fromBufferAttribute(pos, i));
+      box.expandByPoint(v);
+    }
+    if (box.getSize(v).length() < 0.002) return k;
+  }
+  return -1;
+}
+
+function addOutline(o, src, mxPart) {
+  let line;
+  if (o.isSkinnedMesh) {
+    line = new THREE.SkinnedMesh(o.geometry, outlineMaterial);
+    line.bind(o.skeleton, o.bindMatrix);
+    line.bindMode = o.bindMode;
+  } else {
+    line = new THREE.Mesh(o.geometry, outlineMaterial);
+  }
+  if (o.morphTargetInfluences) line.morphTargetInfluences = o.morphTargetInfluences;
+  line.userData.isOutline = true;
+  // bones this part is skinned to, with their rest scale (see hideCollapsedOutlines)
+  line.userData.bones = o.isSkinnedMesh ? bonesUsedBy(o) : [];
+  for (const b of line.userData.bones) b.userData.restScale ??= b.matrixWorld.getMaxScaleOnAxis();
+  line.userData.collapseMorph = collapsingMorph(o.geometry);
+  line.userData.stdMat = outlineMaterial;
+  line.userData.mxMat = createMxOutlineMaterial(o, src, mxPart);
+  line.frustumCulled = false;
+  o.add(line);
+  return line;
+}
+
+function disposePuppet(p) {
+  if (!p) return;
+  p.mixer.stopAllAction();
+  p.mixer.uncacheRoot(p.root);
+  p.root.removeFromParent();
+  const mats = new Set(), texs = new Set();
+  p.root.traverse((o) => {
+    if (o.geometry && !o.userData.isOutline && !o.userData.borrowed) o.geometry.dispose();
+    for (const m of [o.material, o.userData.origMat, o.userData.toonMat, o.userData.mxMat].flat()) {
+      if (!m || m === outlineMaterial) continue;
+      mats.add(m);
+      if (!o.userData.borrowed) for (const v of Object.values(m)) if (v?.isTexture) texs.add(v);
+    }
+  });
+  mats.forEach((m) => m.dispose());
+  texs.forEach((t) => t !== gradientMap && !isSharedMxTexture(t) && t.dispose());
+}
+
+// ---------- motion swap: the donor plays its own animation; its pose is copied onto the model ----------
+// Rotations are transferred in world space relative to each skeleton's rest pose, so differing bone
+// orientations and proportions both work. The donor's props (weapons etc.) are shown in place of the
+// model's, and the model's mouth plays the donor's mouth timing using the donor's mouth textures.
+const isUnder = (o, anc) => { for (let a = o.parent; a; a = a.parent) if (a === anc) return true; return false; };
+// Maps a local offset in the donor bone's parent space into the model bone's parent space, via a
+// reference bone (hips or head) and a scale between the two skeletons.
+function positionBasis(tr, sr, tRefW, sRefW, scale) {
+  const m = tr.pw.clone().invert()
+    .multiply(tRefW)
+    .multiply(new THREE.Matrix4().makeScale(scale.x, scale.y, scale.z))
+    .multiply(sRefW.clone().invert())
+    .multiply(sr.pw);
+  return new THREE.Matrix3().setFromMatrix4(m);
+}
+
+function bindSwap(model, donor) {
+  const ratio = model.height / donor.height;
+  const headW = [model.head && model.rest.get(model.head).w, donor.head && donor.rest.get(donor.head).w];
+  const hipsW = [model.hips && model.rest.get(model.hips).w, donor.hips && donor.rest.get(donor.hips).w];
+  const eyeRatio = {};
+  for (const side of ["l", "r"]) {
+    const a = model.head && eyeSize(model, side), b = donor.head && eyeSize(donor, side);
+    eyeRatio[side] = new THREE.Vector3(1, 1, 1);
+    if (a && b) for (const k of ["x", "y", "z"]) eyeRatio[side][k] = b[k] > 1e-5 ? THREE.MathUtils.clamp(a[k] / b[k], 0.25, 4) : 1;
+  }
+  const order = [];
+  model.root.traverse((o) => {
+    if (!o.isBone || model.bones.get(o.name) !== o) return;
+    const src = donor.bones.get(o.name);
+    if (!src) { order.push({ t: o, src: null }); return; }
+    const tr = model.rest.get(o), sr = donor.rest.get(src);
+    const entry = { t: o, src, tr, sr, delta: sr.wq.clone().invert().multiply(tr.wq) }; // inv(srcRestW) * tgtRestW
+    const eye = EYE_BONE.test(normName(o.name)) && model.head && donor.head;
+    if (o === model.hips && donor.hips) entry.mode = "hips";
+    else if (eye) entry.basis = positionBasis(tr, sr, headW[0], headW[1], eyeRatio[/eyed?l/.test(normName(o.name)) ? "l" : "r"]);
+    else if (model.hips && donor.hips && isUnder(o, model.hips) && isUnder(src, donor.hips))
+      entry.basis = positionBasis(tr, sr, hipsW[0], hipsW[1], new THREE.Vector3(ratio, ratio, ratio));
+    order.push(entry);
+  });
+
+  // The model's own idle drives anything the donor has no bone for (unique hair, tails, accessories).
+  const matched = new Set(order.filter((m) => m.src).map((m) => m.t.name));
+  const idle = ["Cafe_Idle", "Normal_Idle", "Formation_Idle"].map((n) => model.clips.find((c) => c.name === n)).find(Boolean)
+    ?? model.clips[0];
+  let idleClip = null;
+  if (idle) {
+    const tracks = idle.tracks.filter((t) => {
+      const { nodeName, propertyName } = THREE.PropertyBinding.parseTrackName(t.name);
+      return propertyName !== "morphTargetInfluences" && !matched.has(nodeName);
+    });
+    idleClip = new THREE.AnimationClip("__idle", idle.duration, tracks);
+    model.mixer.clipAction(idleClip).play();
+  }
+
+  // Props: hide the model's, show only the donor's props (the donor's body stays hidden).
+  for (const o of model.props) o.visible = false;
+  donor.root.traverse((o) => { if (o.isMesh && !o.userData.isOutline) o.visible = false; });
+  for (const o of donor.props) o.visible = true;
+  scene.add(donor.root);
+
+  // Mouths: one copy of the model's mouth quad per donor mouth shape, textured with the donor's texture.
+  const mouths = [];
+  const quad = model.mouths.values().next().value;
+  if (quad && donor.mouths.size) {
+    for (const o of model.mouths.values()) o.visible = false;
+    for (const [, o] of model.mouthExtras ?? []) o.visible = false;
+    for (const [code, dm] of donor.mouths) {
+      const orig = quad.userData.origMat.clone();
+      orig.map = dm.userData.origMat.map;
+      const toon = quad.userData.toonMat.clone();
+      toon.map = dm.userData.origMat.map;
+      const mx = createMxMaterial(orig, "eyemouth");
+      const mesh = new THREE.SkinnedMesh(quad.geometry, orig);
+      mesh.bind(quad.skeleton, quad.bindMatrix);
+      mesh.bindMode = quad.bindMode;
+      mesh.position.copy(quad.position); mesh.quaternion.copy(quad.quaternion); mesh.scale.copy(quad.scale);
+      mesh.morphTargetDictionary = quad.morphTargetDictionary;
+      mesh.morphTargetInfluences = [1];
+      mesh.name = "borrowed_Mouth_" + code;
+      mesh.renderOrder = 1; // drawn after the face it lies on (see makePuppet)
+      mesh.frustumCulled = false;
+      mesh.userData = { borrowed: true, origMat: orig, toonMat: toon, mxMat: mx };
+      quad.parent.add(mesh);
+      mouths.push({ mesh, src: dm, code });
+    }
+  }
+  const lids = buildLids(model, donor);
+  return { donor, ratio, order, idleClip, mouths, lids };
+}
+
+// ---------- eyelids ----------
+// Students' face rigs differ: some (e.g. Hoshino) close an eye by moving/rotating only the main lid bones,
+// others also animate the lid's corner child bones. When the two rigs differ, each eye is mapped by how
+// *closed* it is rather than by raw bone offsets:
+//  - closure is measured on the actual eyelid vertices (how far they move toward closed, in head space);
+//  - an eye = upper lid group (eye_X + corners) and lower lid group (bone_eye_D_X + corners);
+//  - the donor's current closure is a fraction of its own most-closed pose (from its own clips), and the
+//    model's lid bones are blended toward the model's own most-closed pose by the same amount, keeping
+//    the donor's balance between upper and lower lid (so winks and smiling eyes still meet in the middle).
+const EYES = [["Bip001_eye_L", "Bip001_bone_eye_D_L"], ["Bip001_eye_R", "Bip001_bone_eye_D_R"]];
+const _m = new THREE.Matrix4(), _m2 = new THREE.Matrix4(), _one = new THREE.Vector3(1, 1, 1), _lv = new THREE.Vector3();
+
+// one lid group: bone + its child bones, with eyelid vertex samples and a closure function
+function lidGroup(p, name, dir) {
+  const bone = p.bones.get(name);
+  if (!bone || !bone.parent?.isBone) return null;
+  const head = bone.parent;
+  const group = [bone, ...bone.children.filter((c) => c.isBone)];
+  const headInv = p.rest.get(head).w.clone().invert();
+  const restInv = group.map((b) => headInv.clone().multiply(p.rest.get(b).w).invert());
+  const dirH = new THREE.Vector3(0, 1, 0).applyQuaternion(p.rest.get(head).wq.clone().invert()).multiplyScalar(dir);
+  const samples = [];
+  p.root.traverse((o) => {
+    if (!o.isSkinnedMesh || o.userData.isOutline) return;
+    const idx = group.map((b) => o.skeleton.bones.indexOf(b));
+    if (idx.every((i) => i < 0)) return;
+    const si = o.geometry.attributes.skinIndex, sw = o.geometry.attributes.skinWeight;
+    for (let i = 0; i < si.count; i++) {
+      const ws = new Array(group.length).fill(0);
+      let tot = 0;
+      for (let c = 0; c < si.itemSize; c++) {
+        const g = idx.indexOf(si.getComponent(i, c));
+        if (g >= 0) { const w = sw.getComponent(i, c); ws[g] += w; tot += w; }
+      }
+      if (tot < 0.3) continue;
+      _lv.fromBufferAttribute(o.geometry.attributes.position, i);
+      o.applyBoneTransform(i, _lv); // rest pose == bind pose at load time
+      samples.push({ v0: _lv.clone().applyMatrix4(o.matrixWorld).applyMatrix4(headInv), ws, tot });
+    }
+  });
+  if (!samples.length) return null;
+  samples.sort((a, b) => b.tot - a.tot);
+  samples.length = Math.min(samples.length, 48);
+  const cur = group.map(() => new THREE.Matrix4());
+  const closure = (locals) => {
+    cur[0].compose(locals[0].p, locals[0].q, _one);
+    for (let k = 1; k < group.length; k++) cur[k].multiplyMatrices(cur[0], _m.compose(locals[k].p, locals[k].q, _one));
+    let sum = 0;
+    for (const { v0, ws } of samples) {
+      for (let g = 0; g < group.length; g++) {
+        if (!ws[g]) continue;
+        sum += ws[g] * _lv.copy(v0).applyMatrix4(_m2.multiplyMatrices(cur[g], restInv[g])).sub(v0).dot(dirH);
+      }
+    }
+    return sum / samples.length;
+  };
+  const rest = group.map((b) => ({ p: p.rest.get(b).p.clone(), q: p.rest.get(b).q.clone() }));
+  return { group, rest, closure, current: () => closure(group.map((b) => ({ p: b.position, q: b.quaternion }))) };
+}
+
+// an eye (upper + lower lid) and its most-closed pose in this student's own clips
+function eyeRig(p, [upperName, lowerName]) {
+  const up = lidGroup(p, upperName, -1), lo = lidGroup(p, lowerName, 1);
+  if (!up || !lo) return null;
+  const groups = [up, lo];
+  const peaks = []; // most-closed moment of each clip
+  let kidsMove = false;
+  for (const clip of p.clips) {
+    let best = null;
+    const evals = groups.map((g) => g.group.map((b) => ({
+      p: clip.tracks.find((t) => t.name === `${b.name}.position`)?.createInterpolant(),
+      q: clip.tracks.find((t) => t.name === `${b.name}.quaternion`)?.createInterpolant(),
+    })));
+    const times = new Set();
+    for (const g of groups) for (const b of g.group) for (const t of clip.tracks) if (t.name.startsWith(b.name + ".")) t.times.forEach((x) => times.add(x));
+    for (const time of times) {
+      const locals = groups.map((g, gi) => g.group.map((b, k) => {
+        const e = evals[gi][k];
+        return {
+          p: e.p ? new THREE.Vector3().fromArray(e.p.evaluate(time)) : g.rest[k].p.clone(),
+          q: e.q ? new THREE.Quaternion().fromArray(e.q.evaluate(time)).normalize() : g.rest[k].q.clone(),
+        };
+      }));
+      // do the upper lid's corner bones ever move on their own? (rig style)
+      if (!kidsMove) kidsMove = locals[0].slice(1).some((l, k) => l.p.distanceTo(up.rest[k + 1].p) > 1e-4 || Math.abs(l.q.dot(up.rest[k + 1].q)) < 0.9999);
+      const cu = up.closure(locals[0]), cl = lo.closure(locals[1]);
+      if (!best || cu + cl > best.cu + best.cl) best = { cu, cl, locals };
+    }
+    if (best) peaks.push(best);
+  }
+  // reference "closed eye": the median of the clips' peaks (single extremes overshoot; blinks, winks and
+  // smiling eyes typically land around the median)
+  const top = Math.max(0, ...peaks.map((b) => b.cu + b.cl));
+  if (top < 1e-4) return null;
+  const real = peaks.filter((b) => b.cu + b.cl > top * 0.4).sort((a, b) => a.cu + a.cl - (b.cu + b.cl));
+  const best = real[Math.floor(real.length / 2)];
+  return { up, lo, closed: best.locals, cu: Math.max(best.cu, 1e-4), cl: Math.max(best.cl, 1e-4), kidsMove };
+}
+
+function buildLids(model, donor) {
+  const eyes = [];
+  for (const names of EYES) {
+    const t = eyeRig(model, names), d = eyeRig(donor, names);
+    if (!t || !d || t.kidsMove === d.kidsMove) continue; // same style of rig: the direct transfer is best
+    eyes.push({ t, d });
+  }
+  return eyes;
+}
+
+function applyLids(swap) {
+  for (const { t, d } of swap.lids) {
+    const u = d.up.current(), l = d.lo.current();
+    // overall closure of the donor's eye; visibly shut eyes measure ~0.8-0.9 of the reference, so a small
+    // gain makes them read as fully shut on the model too
+    const F = Math.min(1.1, ((u + l) / (d.cu + d.cl)) * 1.15);
+    const ru = u / d.cu, rl = l / d.cl;          // per-lid closure relative to the donor's closed pose
+    const denom = ru * t.cu + rl * t.cl;
+    const k = Math.abs(denom) > 1e-6 ? (F * (t.cu + t.cl)) / denom : 0;
+    const cap = 1.15;
+    let fu = THREE.MathUtils.clamp(ru * k, -0.3, cap), fl = THREE.MathUtils.clamp(rl * k, -0.3, cap);
+    // if one lid hit its limit, let the other one make up the rest so the eye still closes as much
+    const missing = F * (t.cu + t.cl) - (fu * t.cu + fl * t.cl);
+    if (missing > 0) {
+      if (fl >= cap) fu = Math.min(cap, fu + missing / t.cu);
+      else if (fu >= cap) fl = Math.min(cap, fl + missing / t.cl);
+    }
+    [[t.up, t.closed[0], fu], [t.lo, t.closed[1], fl]].forEach(([g, closed, f]) => {
+      g.group.forEach((b, i) => {
+        b.position.lerpVectors(g.rest[i].p, closed[i].p, f);
+        b.quaternion.slerpQuaternions(g.rest[i].q, closed[i].q, Math.max(0, f));
+      });
+    });
+  }
+}
+
+function unbindSwap(model, swap) {
+  if (!swap) return;
+  for (const [mesh, weight] of model.switchDefaults) mesh.morphTargetInfluences[0] = weight;
+  for (const { obj, parent } of swap.donor.haloRoots) if (obj.parent !== parent) parent.add(obj);
+  if (swap.idleClip) { model.mixer.uncacheAction(swap.idleClip); model.mixer.uncacheClip(swap.idleClip); }
+  for (const { mesh } of swap.mouths) {
+    mesh.removeFromParent();
+    mesh.userData.origMat.dispose();
+    mesh.userData.toonMat.dispose();
+    mesh.userData.mxMat?.dispose();
+  }
+  for (const o of model.props) o.visible = true;
+  for (const o of model.mouths.values()) o.visible = true;
+  for (const [, o] of model.mouthExtras ?? []) o.visible = true;
+  // put every bone back to rest so nothing the donor moved sticks once the model's own clips run
+  for (const [bone, r] of model.rest) { bone.position.copy(r.p); bone.quaternion.copy(r.q); bone.scale.copy(r.s); }
+}
+
+const _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _v = new THREE.Vector3();
+function applySwap(model, swap) {
+  const { donor, ratio, order } = swap;
+  donor.root.updateMatrixWorld(true);
+  model.root.updateMatrixWorld(true);
+  const wq = new Map();
+  for (const m of order) {
+    const t = m.t;
+    let parentWQ = wq.get(t.parent);
+    if (!parentWQ) { parentWQ = t.parent.getWorldQuaternion(new THREE.Quaternion()); wq.set(t.parent, parentWQ); }
+    if (!m.src) { wq.set(t, parentWQ.clone().multiply(t.quaternion)); continue; }
+    // rotation: donor's world-space change from rest, applied to the model's rest orientation
+    const w = m.src.getWorldQuaternion(new THREE.Quaternion()).multiply(m.delta);
+    wq.set(t, w);
+    t.quaternion.copy(_q.copy(parentWQ).invert().multiply(w));
+    // translation: hips follow the donor's movement scaled to the model's height; other body and eye
+    // bones take the donor's offset from rest, mapped into the model's space; the rest keep their rest offset
+    if (m.mode === "hips") {
+      // hips follow the donor's movement from rest, measured from where each one's feet rest: a donor whose rest
+      // pose isn't on the ground (Hifumi (Swimsuit) rests up in her tank's turret) would otherwise push the model
+      // into the floor when she steps down, and leave it on the ground while she rides the tank
+      m.src.getWorldPosition(_v).sub(donor.root.position).applyQuaternion(_q2.copy(donor.root.quaternion).invert())
+        .sub(m.sr.wp).setY(_v.y + (donor.floor ?? 0)).multiplyScalar(ratio).add(m.tr.wp).setY(_v.y - (model.floor ?? 0))
+        .applyQuaternion(model.root.quaternion).add(model.root.position);
+      t.position.copy(t.parent.worldToLocal(_v));
+    } else if (m.basis) {
+      t.position.copy(_v.copy(m.src.position).sub(m.sr.p).applyMatrix3(m.basis)).add(m.tr.p);
+    } else {
+      t.position.copy(m.tr.p);
+    }
+    // scale: relative to rest (the game hides/shows parts by scaling bones)
+    for (const k of ["x", "y", "z"]) {
+      t.scale[k] = m.tr.s[k] * (Math.abs(m.sr.s[k]) > 1e-6 ? m.src.scale[k] / m.sr.s[k] : 1);
+    }
+  }
+  applyLids(swap);
+  for (const { mesh, src } of swap.mouths) {
+    const w = src.morphTargetInfluences[0];
+    mesh.morphTargetInfluences[0] = w;
+  }
+}
+
+// ---------- state ----------
+let model = null;   // puppet being shown
+let swap = null;    // { donor, ... } when another student's motion is used
+let action = null;  // the playing AnimationAction (on the donor when swapping)
+let playing = true;
+let loadToken = 0;
+const driver = () => swap?.donor ?? model;
+
+function show(id) {
+  for (const x of ["empty", "loading", "error"]) $(x).classList.toggle("hidden", x !== id);
+}
+
+async function parseModel(entry, signal, progress) {
+  const buf = await download(entry, progress, signal);
+  const gltf = await new GLTFLoader().parseAsync(buf, "");
+  // merged duplicates: same model, extra animations -> add their clips, labelled "Clip (Label)"
+  for (const { name, label } of entry.extras ?? []) {
+    const extra = byName.get(name);
+    if (!extra) continue;
+    try {
+      $("loading-text").textContent = `正在加载额外动画（${label}）…`;
+      const eb = await download(extra, null, signal);
+      const eg = await new GLTFLoader().parseAsync(stripGlb(eb), "");
+      const nodes = new Map();
+      gltf.scene.traverse((o) => o.name && !nodes.has(o.name) && nodes.set(o.name, o));
+      const fits = (t) => {
+        const { nodeName, propertyName } = THREE.PropertyBinding.parseTrackName(t.name);
+        const node = nodes.get(nodeName);
+        return node && (propertyName !== "morphTargetInfluences" || node.morphTargetInfluences);
+      };
+      // Some models use a morph target as an on/off switch for a mesh (weight 1 = collapsed), e.g. Arisu
+      // (Battle)'s geared body. Where the extra file's copy of a mesh has no morph target, its clips never
+      // set it, so pin it to 0 (shown), the state those clips were made for.
+      const unswitched = [];
+      gltf.scene.traverse((o) => {
+        if (!o.isMesh || !o.morphTargetInfluences || /^Mouth/i.test(o.name)) return;
+        const twin = eg.scene.getObjectByName(o.name);
+        if (twin?.isMesh && !twin.morphTargetInfluences) {
+          unswitched.push(new THREE.NumberKeyframeTrack(`${o.name}.morphTargetInfluences`, [0], o.morphTargetInfluences.map(() => 0)));
+        }
+      });
+      for (const clip of eg.animations) {
+        const tracks = clip.tracks.filter(fits);
+        gltf.animations.push(new THREE.AnimationClip(`${clip.name} (${label})`, clip.duration, [...tracks, ...unswitched]));
+      }
+      eg.scene.traverse((o) => { o.geometry?.dispose(); o.material?.dispose?.(); });
+    } catch (e) {
+      if (e.name === "AbortError") throw e;
+      console.warn(`[merge] couldn't load animations from ${name}:`, e);
+    }
+  }
+  await applyTextureFixes(entry, gltf, signal);
+  return gltf;
+}
+
+// Meshes the source files give a wrong material, with where the right texture lives.
+// Saori (Dress)'s guns point at a see-through body material, so they were invisible; the same
+// rifle (identical UVs) in "Saori (Dress) (Cafe)" carries the proper weapon texture.
+const TEXTURE_FIXES = {
+  "Saori (Dress)": [{ meshes: /^Saori_Original_(Weapon|Handgun)/, from: "Saori (Dress) (Cafe)", image: "Saori_Original_Weapon" }],
+};
+async function applyTextureFixes(entry, gltf, signal) {
+  for (const fix of TEXTURE_FIXES[entry.name] ?? []) {
+    try {
+      const src = byName.get(fix.from);
+      if (!src) continue;
+      const map = await textureFromGlb(await download(src, null, signal), fix.image);
+      if (!map) continue;
+      gltf.scene.traverse((o) => {
+        if (!o.isMesh || !fix.meshes.test(o.name)) return;
+        const mat = o.material.clone();
+        Object.assign(mat, { map, transparent: false, opacity: 1, depthWrite: true, alphaTest: 0, name: fix.image });
+        o.material = mat;
+      });
+    } catch (e) {
+      if (e.name === "AbortError") throw e;
+      console.warn(`[texture fix] ${entry.name}:`, e);
+    }
+  }
+}
+// pull one embedded image out of a GLB by name, as a texture set up the way GLTFLoader does
+async function textureFromGlb(buf, imageName) {
+  const jsonLen = new DataView(buf).getUint32(12, true);
+  const json = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 20, jsonLen)));
+  const img = json.images?.find((i) => i.name === imageName);
+  const view = img && json.bufferViews[img.bufferView];
+  if (!view) return null;
+  const binStart = 20 + jsonLen + 8;
+  const bytes = new Uint8Array(buf, binStart + (view.byteOffset ?? 0), view.byteLength);
+  const bitmap = await createImageBitmap(new Blob([bytes], { type: img.mimeType || "image/png" }));
+  const tex = new THREE.Texture(bitmap);
+  tex.flipY = false;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.name = imageName;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+// Remove images/materials from a GLB so it parses fast when only its animations are needed.
+function stripGlb(buf) {
+  const jsonLen = new DataView(buf).getUint32(12, true);
+  const json = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 20, jsonLen)));
+  for (const k of ["images", "textures", "samplers", "materials"]) delete json[k];
+  for (const mesh of json.meshes ?? []) for (const p of mesh.primitives) delete p.material;
+  let text = JSON.stringify(json);
+  while (new TextEncoder().encode(text).length % 4) text += " ";
+  const jsonBytes = new TextEncoder().encode(text);
+  const rest = new Uint8Array(buf, 20 + jsonLen);
+  const out = new Uint8Array(20 + jsonBytes.length + rest.length);
+  const dv = new DataView(out.buffer);
+  out.set(new Uint8Array(buf, 0, 12));
+  dv.setUint32(8, out.length, true);
+  dv.setUint32(12, jsonBytes.length, true);
+  dv.setUint32(16, 0x4e4f534a, true); // "JSON"
+  out.set(jsonBytes, 20);
+  out.set(rest, 20 + jsonBytes.length);
+  return out.buffer;
+}
+
+// Load a model and/or a motion source; keeps the current animation name when possible.
+async function load(modelEntry, motionEntry, wantAnim) {
+  if (!modelEntry) return;
+  // Changing the model during a furniture interaction keeps the interaction: its student's motion now
+  // drives the new model (motion swap), and the other participants stay as picked.
+  let keepCafe = null;
+  if (cafe) {
+    keepCafe = { id: cafe.it.id, picks: cafePicks() };
+    if (modelEntry !== current && (motionEntry ?? null) === motionSrc) motionEntry = cafe.host.entry;
+    wantAnim = undefined;
+  }
+  if (motionEntry === modelEntry) motionEntry = null;
+  wantAnim ??= action?.getClip().name;
+  const token = ++loadToken;
+  abortCtl?.abort();
+  abortCtl = new AbortController();
+  const signal = abortCtl.signal;
+  current = modelEntry;
+  motionSrc = motionEntry;
+  setPickMode(pickMode);
+  const progress = (label) => (got, total) => {
+    if (token !== loadToken) return;
+    $("bar-fill").style.width = `${Math.min(100, (got / total) * 100)}%`;
+    $("loading-text").textContent = `正在下载 ${label}… ${fmtMB(got)} / ${fmtMB(total)}`;
+  };
+  const begin = (text) => {
+    $("bar-fill").style.width = "0";
+    $("loading-text").textContent = text;
+    show("loading");
+  };
+  try {
+    let newModel = null, newDonor = null;
+    if (model?.entry !== modelEntry) {
+      begin(`${cached.has(modelEntry.name) ? "正在加载" : "正在下载"} ${title(modelEntry)}…`);
+      newModel = makePuppet(await parseModel(modelEntry, signal, progress(title(modelEntry))), modelEntry);
+      if (token !== loadToken) return disposePuppet(newModel);
+    }
+    const keepDonor = motionEntry && swap?.donor.entry === motionEntry;
+    if (motionEntry && !keepDonor) {
+      begin(`${cached.has(motionEntry.name) ? "正在加载" : "正在下载"} ${title(motionEntry)} 的动作…`);
+      newDonor = makePuppet(await parseModel(motionEntry, signal, progress(`来自 ${title(motionEntry)} 的动作`)), motionEntry);
+      if (token !== loadToken) { disposePuppet(newModel); disposePuppet(newDonor); return; }
+    }
+
+    // tear down the old pairing, then build the new one
+    const oldDonor = swap?.donor;
+    clearCafe();
+    if (model) unbindSwap(model, swap);
+    swap = null;
+    action = null;
+    if (newModel) { disposePuppet(model); model = newModel; scene.add(model.root); model.needsFraming = true; }
+    else model.mixer.stopAllAction();
+    const donor = motionEntry ? (keepDonor ? oldDonor : newDonor) : null;
+    if (oldDonor && oldDonor !== donor) disposePuppet(oldDonor);
+    if (donor) { donor.mixer.stopAllAction(); swap = bindSwap(model, donor); }
+
+    $("controls").classList.remove("hidden");
+    setupMouthMenu();
+    syncHaloOptions();
+    applyLook();
+    setClips(wantAnim);
+    syncCafeOptions();
+    $("retarget-note").classList.add("hidden");
+    updateChips();
+    show(null);
+    await refreshCacheState();
+    if (keepCafe && token === loadToken) await loadCafe(keepCafe.id, keepCafe.picks);
+  } catch (e) {
+    if (token !== loadToken || e.name === "AbortError") return;
+    console.error(e);
+    $("error").textContent = `加载失败：${e.message}。请检查网络连接后重试。`;
+    show("error");
+  }
+}
+
+function setClips(wantAnim) {
+  const clips = driver().clips;
+  const sel = $("anim");
+  sel.replaceChildren(...clips.map((c) => new Option(zhClip(c.name, furnitureZh), c.name)));
+  if (!clips.length) sel.append(new Option("没有动画", ""));
+  sel.disabled = !clips.length;
+  const pick = [wantAnim, "Cafe_Idle", "Normal_Idle", "Formation_Idle"].find((n) => n && clips.some((c) => c.name === n));
+  playClip(pick ?? clips[0]?.name);
+  if (model.needsFraming) {
+    if (!framedOnce || !$("keep-cam").checked) frameModel();
+    framedOnce = true;
+    model.needsFraming = false;
+  }
+}
+
+function setupMouthMenu() {
+  const codes = swap?.mouths.length ? swap.mouths.map((m) => m.code) : [...model.mouths.keys()];
+  $("mouth").replaceChildren(new Option("跟随动画", ""), ...codes.map((c) => new Option(c.replace("_Flipped", "（翻转）"), c)));
+  $("mouth").disabled = !codes.length;
+  $("mouth").value = "";
+}
+
+function updateChips() {
+  const setChip = (id, entry, text) => {
+    const img = $(id).querySelector("img");
+    const u = iconUrl(entry);
+    if (u) img.src = u; else img.removeAttribute("src");
+    $(id).querySelector("b").textContent = text;
+  };
+  setChip("chip-model", current, title(current) ?? "—");
+  setChip("chip-motion", motionSrc ?? current, motionSrc ? title(motionSrc) : "自身动作");
+  $("reset-motion").classList.toggle("hidden", !motionSrc);
+  $("swap-pair").disabled = !motionSrc;
+}
+
+function syncMxUi() {
+  const isMx = $("shader").value === "mx";
+  $("mx-tune-btn").classList.toggle("hidden", !isMx);
+  if (!isMx) {
+    $("mx-panel").classList.add("hidden");
+    $("mx-tune-btn").setAttribute("aria-expanded", "false");
+  }
+}
+
+function applyLook() {
+  syncMxUi();
+  if (!model) return;
+  const mode = $("shader").value;
+  const all = [...model.toonables, ...(swap ? swap.donor.toonables : []), ...(swap ? swap.mouths.map((m) => m.mesh) : []), ...cafeLook().meshes];
+  for (const o of all) {
+    o.material = mode === "mx" && o.userData.mxMat ? o.userData.mxMat
+      : mode === "toon" && o.userData.toonMat ? o.userData.toonMat
+      : o.userData.origMat;
+  }
+  const showOutline = $("outline").checked;
+  for (const l of [...model.outlines, ...(swap ? swap.donor.outlines : []), ...cafeLook().outlines]) {
+    l.visible = showOutline;
+    if (mode === "mx" && l.userData.mxMat) l.material = l.userData.mxMat;
+    else if (l.userData.stdMat) l.material = l.userData.stdMat;
+  }
+  // re-apply right away: while paused, step() doesn't run to hide collapsed props' outlines
+  hideCollapsedOutlines(model);
+  if (swap) hideCollapsedOutlines(swap.donor);
+  for (const p of cafeLook().puppets) hideCollapsedOutlines(p);
+  applyHalo();
+}
+
+// Halo: the model's own, the motion student's (moved onto the model's head), or none.
+function applyHalo() { haloFor(model, swap, $("halo").value); }
+function haloFor(model, swap, mode) {
+  const borrowed = !!(swap && mode === "motion" && model.head);
+  for (const h of model.haloMeshes) h.visible = mode === "model" || (mode === "motion" && !borrowed);
+  if (!swap) return;
+  for (const { obj, parent } of swap.donor.haloRoots) {
+    const target = borrowed && obj.parent === parent && parent?.isBone && /head/i.test(parent.name) ? model.head : parent;
+    if (borrowed && target === model.head) model.head.add(obj); // keeps its head-relative offset & animation
+    else if (!borrowed && obj.parent !== parent) parent.add(obj);
+  }
+  for (const h of swap.donor.haloMeshes) h.visible = borrowed && h.parent !== null && isUnder(h, model.root);
+}
+function syncHaloOptions() {
+  const opt = $("halo").querySelector('option[value="motion"]');
+  opt.disabled = !swap;
+  opt.textContent = swap ? `来自 ${title(swap.donor.entry)}` : "来自动作";
+}
+
+// Mouth shapes are separate quads collapsed by a morph weight: 1 = hidden, 0 = shown.
+// "Animated" leaves them to the animation; picking one shows only that shape.
+function forceMouth() {
+  const v = $("mouth").value;
+  if (!v || !model) return;
+  const list = swap?.mouths.length ? swap.mouths.map((m) => [m.code, m.mesh]) : [...model.mouths, ...model.mouthExtras];
+  for (const [code, mesh] of list) mesh.morphTargetInfluences[0] = code === v ? 0 : 1;
+}
+// With several mouth sets, a set is shown only while its own body is (and never during a motion swap,
+// where the borrowed mouths take over).
+function syncMouthBodies(p, swapped) {
+  if (!p.mouthExtras?.length) return;
+  for (const o of [...p.mouths.values(), ...p.mouthExtras.map(([, m]) => m)]) {
+    const body = o.userData.mouthBody;
+    o.visible = !swapped && (!body || body.visible);
+  }
+}
+function syncMouthVisibility() {
+  if (!swap) return;
+  for (const { mesh } of swap.mouths) mesh.visible = mesh.morphTargetInfluences[0] < 0.99999;
+}
+
+function playClip(name) {
+  if (!model) return;
+  if (cafe && name !== cafe.clipName) { clearCafe(); fillAnimOptions(); syncCafeOptions(); }
+  const d = driver();
+  if (action) action.stop();
+  action = null;
+  const clip = d.clips.find((c) => c.name === name);
+  $("anim").value = clip ? name : "";
+  if (clip) {
+    action = d.mixer.clipAction(clip);
+    action.reset();
+    action.setLoop($("loop").checked ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
+    action.clampWhenFinished = true;
+    action.play();
+  }
+  d.mixer.removeEventListener("finished", onFinished);
+  d.mixer.addEventListener("finished", onFinished);
+  playing = true;
+  step(0);
+  applySwitchParts();
+  applyAlternates();
+  syncPlayButton();
+  updateHash();
+}
+function onFinished() { playing = false; syncPlayButton(); }
+
+// advance the animation by dt seconds (0 = just re-evaluate)
+function step(dt) {
+  if (!model) return;
+  if (swap) {
+    swap.donor.mixer.update(dt);
+    model.mixer.update(dt);
+    applySwap(model, swap);
+  } else {
+    model.mixer.update(dt);
+  }
+  stepCafe(dt);
+  forceMouth();
+  syncMouthVisibility();
+  applyOptionalProps();
+  updateAlternates();
+  syncMouthBodies(model, !!swap);
+  applySquash(model);
+  if (swap) applySquash(swap.donor);
+  model.root.updateMatrixWorld(true);
+  hideCollapsedOutlines(model);
+  if (swap) { swap.donor.root.updateMatrixWorld(true); hideCollapsedOutlines(swap.donor); }
+}
+
+// Bounding box of everything currently shown (model, borrowed props/halo), using posed vertices.
+function shownBox(box = new THREE.Box3()) {
+  const v = new THREE.Vector3();
+  const shown = (o) => { for (let a = o; a; a = a.parent) if (!a.visible) return false; return true; };
+  const roots = [model.root, ...(swap ? [swap.donor.root] : [])];
+  for (const root of roots) {
+    root.updateMatrixWorld(true);
+    root.traverse((o) => {
+      if (!o.isMesh || o.userData.isOutline || !shown(o)) return;
+      if (o.morphTargetInfluences?.length === 1 && o.morphTargetInfluences[0] > 0.999) return; // collapsed mouth
+      const pos = o.geometry.attributes.position;
+      const stride = Math.max(1, Math.floor(pos.count / 1500));
+      for (let i = 0; i < pos.count; i += stride) {
+        v.fromBufferAttribute(pos, i);
+        if (o.isSkinnedMesh) o.applyBoneTransform(i, v);
+        box.expandByPoint(v.applyMatrix4(o.matrixWorld));
+      }
+    });
+  }
+  return box;
+}
+
+// Keep the camera's viewing angle, but centre on the model and move in/out so that its bounds over the
+// given clip times fit the frame with some padding.
+function fitCamera(cam, times, padding) {
+  const box = new THREE.Box3();
+  const picks = times.length ? times.filter((_, i) => i % Math.max(1, Math.ceil(times.length / 24)) === 0) : [null];
+  for (const t of picks) {
+    if (t != null && action) { action.paused = false; action.enabled = true; action.time = t; }
+    step(0);
+    shownBox(box);
+  }
+  if (box.isEmpty()) return;
+  const center = box.getCenter(new THREE.Vector3());
+  const right = new THREE.Vector3(), up = new THREE.Vector3(), fwd = new THREE.Vector3();
+  cam.matrixWorld.extractBasis(right, up, fwd);
+  fwd.negate(); // camera looks down -Z
+  const tanY = Math.tan(THREE.MathUtils.degToRad(cam.fov / 2)) * (1 - padding);
+  const tanX = tanY * cam.aspect;
+  let d = 0;
+  const r = new THREE.Vector3();
+  for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) {
+    r.set(x, y, z).sub(center);
+    const depth = r.dot(fwd);
+    d = Math.max(d, Math.abs(r.dot(up)) / tanY - depth, Math.abs(r.dot(right)) / tanX - depth);
+  }
+  cam.position.copy(center).addScaledVector(fwd, -d);
+  cam.near = Math.max(0.001, d / 100);
+  cam.far = d * 50;
+  cam.updateMatrixWorld(true);
+  cam.updateProjectionMatrix();
+}
+
+// moveCamera = false: only fit the ground, shadow and light to the scene (Keep camera)
+function frameModel(moveCamera = true) {
+  if (!model) return;
+  step(0);
+  model.root.updateMatrixWorld(true);
+  const box = new THREE.Box3();
+  const v = new THREE.Vector3();
+  const frameRoots = [model.root, ...cafeLook().puppets.map((p) => p.root)];
+  for (const fr of frameRoots) fr.traverse((o) => {
+    if (!o.isMesh || o.userData.isOutline || !o.visible || model.props.includes(o)) return;
+    const pos = o.geometry.attributes.position;
+    const stride = Math.max(1, Math.floor(pos.count / 2000));
+    for (let i = 0; i < pos.count; i += stride) {
+      v.fromBufferAttribute(pos, i);
+      if (o.isSkinnedMesh) o.applyBoneTransform(i, v);
+      box.expandByPoint(v.applyMatrix4(o.matrixWorld));
+    }
+  });
+  if (box.isEmpty()) box.setFromObject(model.root);
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  const h = Math.max(size.y, size.x * 0.8, 0.1);
+  const panel = $("controls").offsetHeight ? $("controls").offsetHeight + 12 : 0;
+  const usable = Math.max(0.35, 1 - panel / Math.max($("stage").clientHeight, 1));
+  const dist = (h / 2) / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * 1.15 / usable;
+  if (moveCamera) {
+    controls.target.copy(center);
+    camera.position.set(center.x, center.y + h * 0.05, center.z + dist);
+    camera.near = dist / 100;
+    camera.far = dist * 20;
+    camera.updateProjectionMatrix();
+    controls.update();
+  }
+  ground.position.set(center.x, box.min.y, center.z);
+  ground.scale.setScalar(h * 6);
+  const s = sun.shadow.camera;
+  s.left = s.bottom = -h * 1.5; s.right = s.top = h * 1.5; s.near = 0.01; s.far = h * 10;
+  s.updateProjectionMatrix();
+  sunCenter.copy(center);
+  sunRadius = h * 1.85;
+  mxSharedUniforms.uModelScale.value = Math.max(0.01, (model.height || h) / 1.25);
+  syncSun();
+}
+
+// ---------- controls ----------
+function syncPlayButton() {
+  $("play").textContent = playing ? "❚❚" : "▶";
+  $("play").setAttribute("aria-label", playing ? "Pause" : "Play");
+}
+function togglePlay() {
+  if (!action) return;
+  if (!playing && action.loop === THREE.LoopOnce && action.time >= action.getClip().duration - 1e-3) action.reset().play();
+  action.paused = false;
+  playing = !playing;
+  syncPlayButton();
+}
+$("play").addEventListener("click", togglePlay);
+
+// Frame stepping: pauses and moves by whole frames (the game's clips are 30 fps).
+const FRAME = 1 / 30;
+function stepFrames(n) {
+  if (!action) return;
+  const dur = action.getClip().duration;
+  if (!(dur > 0)) return;
+  playing = false;
+  syncPlayButton();
+  action.paused = false;
+  action.enabled = true;
+  const t = Math.round(action.time / FRAME + n) * FRAME;
+  action.time = $("loop").checked ? ((t % dur) + dur) % dur : Math.min(dur, Math.max(0, t));
+  step(0);
+  syncTime();
+}
+$("step-back").addEventListener("click", (e) => stepFrames(e.shiftKey ? -10 : -1));
+$("step-fwd").addEventListener("click", (e) => stepFrames(e.shiftKey ? 10 : 1));
+function syncTime() {
+  if (!action) return;
+  const dur = action.getClip().duration || 1;
+  const t = action.time % (dur + 1e-6);
+  if (!scrubbing) $("scrub").value = String(t / dur);
+  $("time").textContent = `${t.toFixed(2)} / ${dur.toFixed(2)} s`;
+}
+
+// Face close-up: keep the viewing direction, centre on the head.
+function frameFace() {
+  if (!model?.head) return frameModel();
+  model.root.updateMatrixWorld(true);
+  const h = model.height;
+  const target = model.head.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, h * 0.12, 0));
+  const dir = camera.position.clone().sub(controls.target).normalize();
+  const dist = (h * 0.8) / 2 / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  controls.target.copy(target);
+  camera.position.copy(target).addScaledVector(dir, dist);
+  controls.update();
+}
+let scrubbing = false;
+$("scrub").addEventListener("input", () => {
+  if (!action) return;
+  scrubbing = true;
+  action.paused = false;
+  action.enabled = true;
+  action.time = Number($("scrub").value) * action.getClip().duration;
+  step(0);
+});
+$("scrub").addEventListener("change", () => { scrubbing = false; });
+$("anim").addEventListener("change", (e) => playClip(e.target.value));
+$("mouth").addEventListener("change", () => step(0));
+$("loop").addEventListener("change", () => action && playClip(action.getClip().name));
+for (const id of ["shader", "outline", "halo"]) $(id).addEventListener("change", applyLook);
+$("shader").addEventListener("change", (e) => {
+  try { localStorage.setItem(SHADER_KEY, e.target.value); } catch {}
+});
+$("halo").addEventListener("change", (e) => {
+  try { localStorage.setItem(HALO_KEY, e.target.value); } catch {}
+});
+
+function applyMxState(save = false) {
+  $("mx-az").value = String(mxState.lightAzimuth);
+  $("mx-az-val").textContent = `${mxState.lightAzimuth}°`;
+  $("mx-el").value = String(mxState.lightElevation);
+  $("mx-el-val").textContent = `${mxState.lightElevation}°`;
+  $("mx-thresh").value = String(mxState.shadowThreshold);
+  $("mx-thresh-val").textContent = mxState.shadowThreshold.toFixed(2);
+  $("mx-sharp").value = String(mxState.lightSharpness);
+  $("mx-sharp-val").textContent = mxState.lightSharpness.toFixed(3);
+  $("mx-rim").value = String(mxState.rimStrength);
+  $("mx-rim-val").textContent = mxState.rimStrength.toFixed(2);
+  $("mx-spec").value = String(mxState.hairSpec);
+  $("mx-spec-val").textContent = mxState.hairSpec.toFixed(2);
+  $("mx-outline").value = String(mxState.outlineScale);
+  $("mx-outline-val").textContent = `${mxState.outlineScale.toFixed(2)}×`;
+  $("mx-dither").value = String(mxState.dither);
+  $("mx-dither-val").textContent = mxState.dither.toFixed(2);
+
+  syncSun();
+  mxSharedUniforms.uShadowThreshold.value = mxState.shadowThreshold;
+  mxSharedUniforms.uLightSharpness.value = mxState.lightSharpness;
+  mxSharedUniforms.uRimStrength.value = mxState.rimStrength;
+  mxSharedUniforms.uHairSpecLeveler.value = mxState.hairSpec;
+  mxSharedUniforms.uOutlineScale.value = mxState.outlineScale;
+  mxSharedUniforms.uDitherThreshold.value = mxState.dither;
+  if (save) try { localStorage.setItem(MX_KEY, JSON.stringify(mxState)); } catch {}
+}
+for (const [id, key] of [
+  ["mx-az", "lightAzimuth"], ["mx-el", "lightElevation"],
+  ["mx-thresh", "shadowThreshold"], ["mx-sharp", "lightSharpness"],
+  ["mx-rim", "rimStrength"], ["mx-spec", "hairSpec"],
+  ["mx-outline", "outlineScale"], ["mx-dither", "dither"],
+]) {
+  $(id).addEventListener("input", (e) => { mxState[key] = Number(e.target.value); applyMxState(true); });
+}
+const setMxPanel = (open) => {
+  $("mx-panel").classList.toggle("hidden", !open);
+  $("mx-tune-btn").setAttribute("aria-expanded", String(open));
+};
+$("mx-tune-btn").addEventListener("click", () => setMxPanel($("mx-panel").classList.contains("hidden")));
+$("mx-close").addEventListener("click", () => setMxPanel(false));
+$("mx-reset").addEventListener("click", () => {
+  Object.assign(mxState, MX_DEFAULTS);
+  resetMxUniforms();
+  try { localStorage.removeItem(MX_KEY); } catch {}
+  applyMxState(false);
+});
+applyMxState(false);
+syncMxUi();
+$("props").addEventListener("change", (e) => {
+  try { localStorage.setItem(PROPS_KEY, e.target.value); } catch {}
+  step(0);
+});
+function setBackground(value, save = true) {
+  $("bg").value = value;
+  scene.background.set(value);
+  try {
+    if (save && value !== BG_DEFAULT) localStorage.setItem(BG_KEY, value);
+    else localStorage.removeItem(BG_KEY);
+  } catch {}
+}
+$("bg").addEventListener("input", (e) => setBackground(e.target.value));
+$("bg-reset").addEventListener("click", () => setBackground(BG_DEFAULT, false));
+$("reset-cam").addEventListener("click", frameModel);
+// ---------- export ----------
+// Off-screen renderer used by export.js: poses the model at exact clip times and reads frames back at any
+// size, optionally with a transparent background.
+let exporting = false;
+const exportRenderer = {
+  info() {
+    const clip = action?.getClip();
+    const stage = $("stage");
+    const motion = motionSrc ? ` + ${title(motionSrc)}` : "";
+    return {
+      ready: !!model,
+      clip: clip ? zhClip(clip.name, furnitureZh) : "",
+      duration: clip?.duration ?? 0,
+      time: action ? action.time % (clip.duration || 1) : 0,
+      speed: Number($("speed").value) || 1,
+      viewportAspect: stage.clientWidth / Math.max(1, stage.clientHeight),
+      base: `${title(current) ?? "model"}${motion}${clip ? " - " + zhClip(clip.name, furnitureZh) : ""}`,
+    };
+  },
+  begin({ width, height, transparent, shadow, fit = false, padding = 0.08, times = [], samples = 4 }) {
+    exporting = true;
+    const saved = {
+      playing, time: action?.time, background: scene.background, ground: ground.visible,
+      uRes: outlineUniforms.uRes.value.clone(), uWidth: outlineUniforms.uWidth.value,
+      clearColor: renderer.getClearColor(new THREE.Color()), clearAlpha: renderer.getClearAlpha(),
+    };
+    playing = false;
+    syncPlayButton();
+    const rt = new THREE.WebGLRenderTarget(width, height, { samples: Math.max(0, samples | 0) });
+    rt.texture.colorSpace = THREE.SRGBColorSpace;
+    const cam = camera.clone();
+    cam.clearViewOffset();
+    cam.aspect = width / height;
+    cam.updateProjectionMatrix();
+    if (fit) fitCamera(cam, times, padding);
+    // keep outlines the same thickness relative to the image as on screen
+    outlineUniforms.uRes.value.set(width, height);
+    outlineUniforms.uWidth.value = saved.uWidth * (height / Math.max(1, saved.uRes.y));
+    if (transparent) { scene.background = null; renderer.setClearColor(0x000000, 0); }
+    ground.visible = shadow;
+    this.state = { saved, rt, cam, width, height, transparent, buf: new Uint8Array(width * height * 4), out: new Uint8ClampedArray(width * height * 4) };
+  },
+  frame(t) {
+    const { rt, cam, width: w, height: h, transparent, buf, out } = this.state;
+    if (action) { action.paused = false; action.enabled = true; action.time = t; }
+    step(0);
+    renderer.setRenderTarget(rt);
+    renderer.clear();
+    renderer.render(scene, cam);
+    renderer.readRenderTargetPixels(rt, 0, 0, w, h, buf);
+    renderer.setRenderTarget(null);
+    const row = w * 4;
+    for (let y = 0; y < h; y++) out.set(buf.subarray((h - 1 - y) * row, (h - y) * row), y * row);
+    if (transparent) {
+      // anti-aliased edges against a transparent clear come out premultiplied; undo that
+      for (let i = 0; i < out.length; i += 4) {
+        const a = out[i + 3];
+        if (a > 0 && a < 255) {
+          const k = 255 / a;
+          out[i] = Math.min(255, out[i] * k); out[i + 1] = Math.min(255, out[i + 1] * k); out[i + 2] = Math.min(255, out[i + 2] * k);
+        }
+      }
+    }
+    return out;
+  },
+  end() {
+    const st = this.state;
+    if (!st) return;
+    const { saved, rt } = st;
+    rt.dispose();
+    scene.background = saved.background;
+    ground.visible = saved.ground;
+    renderer.setClearColor(saved.clearColor, saved.clearAlpha);
+    outlineUniforms.uRes.value.copy(saved.uRes);
+    outlineUniforms.uWidth.value = saved.uWidth;
+    if (action && saved.time != null) action.time = saved.time;
+    step(0);
+    playing = saved.playing;
+    syncPlayButton();
+    this.state = null;
+    exporting = false;
+    clock.getDelta(); // don't jump ahead by the time the export took
+    resize();
+  },
+};
+$("export-btn").addEventListener("click", async () => {
+  if (!model) return;
+  try {
+    const { openExport } = await import("./export.js");
+    openExport(exportRenderer);
+  } catch (e) {
+    console.error(e);
+  }
+});
+// ---------- random pick & swap ----------
+// Picks from the students currently listed (so search and "Downloaded only" narrow it down).
+function randomPick() {
+  const shown = [...document.querySelectorAll("#list button.item")].map((b) => byName.get(b.dataset.name));
+  const all = models.filter((m) => !m.mergedInto);
+  const pool = (shown.length ? shown : all).filter((m) => m !== current && m !== motionSrc);
+  if (!pool.length) return;
+  const pick = pool[Math.floor(Math.random() * pool.length)];
+  if (pickMode === "motion" && current) load(current, pick);
+  else load(pick, motionSrc === pick ? null : motionSrc);
+}
+$("random-btn").addEventListener("click", randomPick);
+$("empty-random").addEventListener("click", () => {
+  const all = models.filter((m) => !m.mergedInto);
+  load(all[Math.floor(Math.random() * all.length)], null);
+});
+function swapPair() {
+  if (current && motionSrc) load(motionSrc, current);
+}
+$("swap-pair").addEventListener("click", swapPair);
+
+// ---------- keyboard shortcuts ----------
+const shortcuts = $("shortcuts-dialog");
+// phones / touch-only: no keyboard, so drop the "(/)" hint from the search box
+const noKeyboard = matchMedia("(max-width: 720px), (hover: none) and (pointer: coarse)");
+const syncKeyHints = () => { $("search").placeholder = noKeyboard.matches ? "搜索学生（中文/罗马音）" : "搜索学生（中文/罗马音） (/)"; };
+noKeyboard.addEventListener?.("change", syncKeyHints);
+syncKeyHints();
+const toggleShortcuts = () => (shortcuts.open ? shortcuts.close() : shortcuts.showModal());
+$("shortcuts-btn").addEventListener("click", toggleShortcuts);
+$("close-shortcuts").addEventListener("click", () => shortcuts.close());
+shortcuts.addEventListener("click", (e) => { if (e.target === shortcuts) shortcuts.close(); });
+addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const tag = document.activeElement?.tagName;
+  if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") {
+    if (e.key === "Escape") document.activeElement.blur();
+    return;
+  }
+  if ($("export-dialog").open) return;
+  if (e.key === "?") { e.preventDefault(); toggleShortcuts(); return; }
+  if (shortcuts.open) return;
+  const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  const act = {
+    "/": () => { setSidebar(true); $("search").focus(); },
+    m: () => { setSidebar(true); setPickMode(pickMode === "model" ? "motion" : "model"); },
+    s: () => {
+      // phones: the sidebar is a slide-over ("open"); wider screens: it's hidden via "side-hidden"
+      const shown = innerWidth <= 720 ? $("sidebar").classList.contains("open") : !$("app").classList.contains("side-hidden");
+      setSidebar(!shown);
+    },
+    h: () => setControls($("app").classList.contains("controls-hidden")),
+    t: cycleTheme,
+    n: randomPick,
+  }[k] ?? (model && {
+    " ": togglePlay,
+    ArrowLeft: () => stepFrames(e.shiftKey ? -10 : -1),
+    ArrowRight: () => stepFrames(e.shiftKey ? 10 : 1),
+    ",": () => stepFrames(-1),
+    ".": () => stepFrames(1),
+    l: () => { $("loop").checked = !$("loop").checked; $("loop").dispatchEvent(new Event("change")); },
+    r: frameModel,
+    f: frameFace,
+    x: swapPair,
+    e: () => $("export-btn").click(),
+  }[k]);
+  if (!act) return;
+  e.preventDefault();
+  act();
+});
+
+$("delete-model").addEventListener("click", async () => {
+  if (!current) return;
+  await cacheDelete(modelUrl(current));
+  fetch("./api/delete", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ file: current.file }),
+  }).catch(() => {});
+  await refreshCacheState();
+});
+$("clear-all").addEventListener("click", async () => {
+  try { await caches.delete(CACHE_NAME); } catch {}
+  cachePromise = null;
+  fetch("./api/clear", { method: "POST" }).catch(() => {});
+  await refreshCacheState();
+});
+
+// ---------- deep links ----------
+function updateHash() {
+  if (!current) return;
+  const p = new URLSearchParams({ model: current.name });
+  if (motionSrc) p.set("motion", motionSrc.name);
+  if (cafe) {
+    p.set("furniture", cafe.it.id);
+    const picks = [...cafePicks()].map(([track, e]) => `${track}:${e.name}`);
+    if (picks.length) p.set("with", picks.join("|"));
+  }
+  else if (action) p.set("anim", action.getClip().name);
+  history.replaceState(null, "", "#" + p.toString());
+}
+function fromHash() {
+  const p = new URLSearchParams(location.hash.slice(1));
+  const resolve = (n) => { const e = byName.get(n ?? "") ?? byZhName.get(n ?? ""); return e?.mergedInto ? byName.get(e.mergedInto) : e; };
+  const m = resolve(p.get("model"));
+  const mo = resolve(p.get("motion")) ?? null;
+  const fu = p.get("furniture");
+  const picks = new Map();
+  for (const w of (p.get("with") ?? "").split("|")) {
+    const k = w.indexOf(":"), e = k > 0 && resolve(w.slice(k + 1));
+    if (e) picks.set(w.slice(0, k), e);
+  }
+  if (m && (m !== current || mo !== motionSrc)) load(m, mo, p.get("anim")).then(() => fu && fu !== cafe?.it.id && loadCafe(fu, picks));
+  else if (fu && fu !== cafe?.it.id) loadCafe(fu, picks);
+}
+addEventListener("hashchange", fromHash);
+
+// ---------- cafe furniture interactions ----------
+// furniture/cafe_interactions.json describes each interaction as a looping timeline: clip segments for the
+// furniture and for each student slot, plus mouth-change events. The segments are spliced into one clip per
+// puppet, so the usual play/scrub controls drive everything; furniture and other students follow the model's time.
+const CAFE_PATH = "furniture/cafe_interactions.json";
+const cafeData = await (async () => {
+  const viaProxy = await fetch(repoUrl(CAFE_PATH)).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (viaProxy) return viaProxy;
+  // 静态托管没有 /m/ 代理时回源 GitHub
+  return fetch(upstreamUrl(CAFE_PATH)).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+})();
+const byFile = new Map(models.map((m) => [m.file, m]));
+// in-game furniture names (SchaleDB; fandom wiki for the one SchaleDB lacks), keyed by furniture id
+const furnitureNames = await fetch("./furniture-names.json").then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
+// "Together" interactions: the game plays a piece's MakeTrack groups (each student's own seat) and its
+// RequiredTrack + AddTrack groups side by side when those students are all in the cafe, but the export lists
+// each group separately (e.g. the Tea Party Table: Seia + Mika, and Nagisa). Combine the groups that fit
+// (same length, different students; the biggest groups first) into one extra interaction.
+for (const [fid, list] of Object.entries(Object.groupBy(cafeData?.interactions ?? [], (it) => it.furnitureId))) {
+  const groups = list.filter((it) => /__(Make|Required|Add)Track_/.test(it.id))
+    .sort((a, b) => b.studentSlots.length - a.studentSlots.length);
+  const picked = [], used = new Set();
+  for (const it of groups) {
+    const files = it.studentSlots.map((sl) => sl.studentGlb);
+    if (files.some((f) => used.has(f)) || (picked.length && Math.abs(it.duration - picked[0].duration) > 0.05)) continue;
+    picked.push(it);
+    files.forEach((f) => used.add(f));
+  }
+  if (picked.length < 2) continue;
+  // the furniture's own motion: prefer a group that animates it (not just its Idle clip)
+  const moving = picked.find((it) => it.furnitureTracks.some((t) => t.segments.some((g) => !/_Idle$/i.test(g.clip)))) ?? picked[0];
+  cafeData.interactions.push({
+    id: `${fid}__Together`, furnitureId: fid, furnitureGlb: picked[0].furnitureGlb,
+    duration: Math.max(...picked.map((it) => it.duration)), loop: true, multiStudent: true,
+    furnitureTracks: moving.furnitureTracks, studentSlots: picked.flatMap((it) => it.studentSlots),
+  });
+}
+// Victory interactions (CharacterVictoryInteractionExcel): students in neighbouring lineup slots play
+// paired Victory_Start/End_Interaction clips from their own models. Start plays once, then End loops.
+// The clips already hold each student's place in the formation (offsets from one shared centre, e.g.
+// Reisa (Magical) starts behind Suzumi to peek over her shoulder), so everyone stands at the origin,
+// apart from a few slots that need a measured "offset" (Kei held by Arisu (Battle)).
+// The game's victory stage (Timeline_Victory.prefab, as its timeline places the slots at runtime): slots 1-4
+// stand in a shallow arc, left to right from the camera, each turned slightly inward; Special slots 5 and 6
+// share slots 2 and 3. Each victory clip plays relative to its own slot. Unity -> viewer: z negated
+// (the victory camera looks along +z in Unity), yaw = 180 deg - Unity yaw.
+const stageSlot = (x, z, unityYaw) => ({ position: [x, 0, -z], yaw: THREE.MathUtils.degToRad(180 - unityYaw) });
+const VICTORY_STAGE = {
+  1: stageSlot(-1.0, 0.0, 160), 2: stageSlot(-0.37, 0.41, 175), 3: stageSlot(0.37, 0.41, 185),
+  4: stageSlot(1.0, 0.0, 200), 5: stageSlot(-0.37, 0.41, 175), 6: stageSlot(0.37, 0.41, 185),
+};
+const victoryData = await fetch("./victory-interactions.json").then((r) => (r.ok ? r.json() : [])).catch(() => []);
+for (const g of victoryData) {
+  const total = Math.max(...g.slots.map((sl) => sl.startDur)) + 2 * Math.max(...g.slots.map((sl) => sl.endDur));
+  const studentSlots = g.slots.map((sl) => {
+    const segments = [{ clip: sl.start, start: 0, duration: sl.startDur, clipIn: 0, timeScale: 1 }];
+    for (let t = sl.startDur; t < total - 1e-3; t += sl.endDur) {
+      segments.push({ clip: sl.end, start: t, duration: Math.min(sl.endDur, total - t), clipIn: 0, timeScale: 1 });
+    }
+    const slot = g.layout === "stage" ? VICTORY_STAGE[sl.position] : null;
+    const anchor = slot ? { position: slot.position, yaw: slot.yaw } : { position: sl.offset ?? [0, 0, 0] };
+    return { trackName: String(sl.position), studentGlb: sl.file, segments, events: [], anchor };
+  });
+  (cafeData ??= { interactions: [] }).interactions.push({ id: g.id, kind: "victory", variant: g.variant ?? null, furnitureId: null, furnitureGlb: null,
+    furnitureTracks: [], duration: total, loop: true, multiStudent: true, studentSlots });
+}
+const cafeByFile = new Map();
+for (const it of cafeData?.interactions ?? []) {
+  for (const s of it.studentSlots) {
+    if (!cafeByFile.has(s.studentGlb)) cafeByFile.set(s.studentGlb, []);
+    const list = cafeByFile.get(s.studentGlb);
+    if (!list.includes(it)) list.push(it);
+  }
+}
+for (const [file, list] of cafeByFile) {
+  modelTags.set(file, {
+    furniture: list.some((it) => it.kind !== "victory"),
+    victory: list.some((it) => it.kind === "victory"),
+    shared: Math.max(0, ...list.map((it) => it.studentSlots.length).filter((n) => n > 1)), // largest shared group
+  });
+}
+const assetUrl = repoUrl;
+async function fetchAsset(path, signal) {
+  const url = assetUrl(path);
+  const hit = await cacheGet(url);
+  if (hit) return hit.arrayBuffer();
+  let res = null;
+  try {
+    res = await fetch(url, { signal });
+  } catch (e) {
+    if (signal?.aborted) throw e;
+  }
+  if (!res || !res.ok) {
+    // 纯静态托管没有 /m/ 代理，直接回源 GitHub
+    const direct = await fetch(upstreamUrl(path), { signal });
+    if (!direct.ok) throw new Error(`HTTP ${direct.status} for ${path}`);
+    res = direct;
+  }
+  const blob = await res.blob();
+  await cachePut(url, blob);
+  return blob.arrayBuffer();
+}
+function cafeLabel(it, file) {
+  const name = it.kind === "victory"
+    ? `胜利姿势${it.variant ? `（${ZH_VARIANT[it.variant] ?? it.variant}）` : ""}`
+    : furnitureZh[it.furnitureId] ?? furnitureNames[it.furnitureId] ?? it.furnitureId.replace(/^my_/, "").replace(/_/g, " ");
+  const seq = it.id.match(/__seq(\d+)$/);
+  const base = seq ? `${name}（第 ${Number(seq[1]) + 1} 段）` : name;
+  const others = it.studentSlots.filter((s) => s.studentGlb !== file).map((s) => title(byFile.get(s.studentGlb)) ?? s.studentGlb);
+  return others.length ? `${base}（与 ${others.join("、")} 一起）` : base;
+}
+// tracks that bind to something under root (skips bones/nodes the model doesn't have)
+function fitsUnder(root) {
+  const nodes = new Map();
+  root.traverse((o) => o.name && !nodes.has(o.name) && nodes.set(o.name, o));
+  return (t) => {
+    const { nodeName, propertyName } = THREE.PropertyBinding.parseTrackName(t.name);
+    const node = nodes.get(nodeName);
+    return node && (propertyName !== "morphTargetInfluences" || node.morphTargetInfluences);
+  };
+}
+// Splice timeline segments ({clip, start, duration, clipIn, timeScale}) into one track set.
+function spliceTracks(clips, segments, fits, acc = new Map()) {
+  const src = new Map(clips.map((c) => [c.name, c]));
+  for (const seg of [...segments].sort((a, b) => a.start - b.start)) {
+    const clip = src.get(seg.clip);
+    if (!clip) { console.warn(`[cafe] clip not found: ${seg.clip}`); continue; }
+    const ts = seg.timeScale || 1, a = seg.clipIn || 0, b = a + seg.duration * ts;
+    for (const tr of clip.tracks) {
+      if (fits && !fits(tr)) continue;
+      let e = acc.get(tr.name);
+      if (!e) acc.set(tr.name, (e = { ctor: tr.constructor, interp: tr.getInterpolation(), times: [], values: [] }));
+      const ip = tr.createInterpolant();
+      const sample = [a];
+      for (const t of tr.times) if (t > a && t < b) sample.push(t);
+      sample.push(b);
+      for (const t of sample) {
+        let out = seg.start + (t - a) / ts - (t === b ? 1e-4 : 0);
+        const last = e.times[e.times.length - 1];
+        if (last !== undefined && out <= last) out = last + 1e-5;
+        e.times.push(out);
+        for (const v of ip.evaluate(t)) e.values.push(v);
+      }
+    }
+  }
+  return acc;
+}
+const toTracks = (acc) => [...acc].map(([n, e]) => new e.ctor(n, e.times, e.values, e.interp));
+// Mouth shapes from the slot's SetMouthTile events, as discrete morph tracks (0 = shown, 1 = hidden).
+function mouthTracks(p, slot) {
+  if (!p.mouths.size) return [];
+  const codes = [...p.mouths.keys()];
+  const def = codes.find((c) => p.mouths.get(c).morphTargetInfluences[0] < 0.5) ?? (p.mouths.has("101") ? "101" : codes.sort()[0]);
+  const evs = [], seen = new Set();
+  for (const seg of slot.segments) {
+    const ts = seg.timeScale || 1, a = seg.clipIn || 0, b = a + seg.duration * ts;
+    for (const e of slot.events ?? []) {
+      if (e.clip !== seg.clip || e.time < a - 1e-6 || e.time >= b) continue;
+      const code = e.function === "SetMouthTile" ? String(e.intParam)
+        : e.function === "SetHorizontallyFlippedMouthTile" ? `${e.intParam}_Flipped`
+        : e.function === "SetMouthTileToDefault" ? def : null;
+      if (code == null) continue;
+      const t = seg.start + (e.time - a) / ts;
+      const k = `${t.toFixed(4)}|${code}`;
+      if (!seen.has(k)) { seen.add(k); evs.push({ t, code }); }
+    }
+  }
+  evs.sort((x, y) => x.t - y.t);
+  const times = [0], shown = [def];
+  for (const { t, code } of evs) {
+    const c = p.mouths.has(code) ? code : shown[shown.length - 1]; // shape missing from this model: keep the last one
+    if (t <= times[times.length - 1] + 1e-6) shown[shown.length - 1] = c;
+    else { times.push(t); shown.push(c); }
+  }
+  return [...p.mouths, ...(p.mouthExtras ?? [])].map(([code, mesh]) => new THREE.NumberKeyframeTrack(
+    `${mesh.name}.morphTargetInfluences`, times, shown.map((c) => (c === code ? 0 : 1)), THREE.InterpolateDiscrete));
+}
+function furniturePuppet(gltf, id) {
+  const root = gltf.scene;
+  const p = { entry: { name: id }, root, mixer: new THREE.AnimationMixer(root), clips: gltf.animations, toonables: [], outlines: [] };
+  const meshes = [];
+  root.traverse((o) => o.isMesh && meshes.push(o));
+  for (const o of meshes) {
+    matchWindingToNormals(o.geometry);
+    o.castShadow = o.receiveShadow = true;
+    o.frustumCulled = false;
+    const src = o.material;
+    o.userData.origMat = src;
+    o.userData.toonMat = toonFor(src, false);
+    o.userData.mxMat = createMxMaterial(src, "body");
+    p.toonables.push(o);
+    if (!(src.alphaTest > 0 || src.transparent)) p.outlines.push(addOutline(o, src, "body"));
+  }
+  return p;
+}
+
+let cafe = null;      // { it, host, clipName, furn: {p, action} | null, others: [participant] }
+let cafeToken = 0;
+// Other students in a shared interaction. The slot's own student (donor) always plays the slot's motion;
+// when a different model is picked for the slot, that model is shown and copies the donor's pose (motion swap).
+async function buildOther(it, clipName, slot, anims, entry) {
+  const orig = byFile.get(slot.studentGlb);
+  $("loading-text").textContent = `正在加载 ${title(orig)}…`;
+  const donor = makePuppet(await parseModel(orig, undefined, null), orig);
+  let shown = donor;
+  if (entry && entry !== orig) {
+    try {
+      $("loading-text").textContent = `正在加载 ${title(entry)}…`;
+      shown = makePuppet(await parseModel(entry, undefined, null), entry);
+    } catch (e) { disposePuppet(donor); throw e; }
+  }
+  const clip = new THREE.AnimationClip(clipName, it.duration,
+    [...toTracks(spliceTracks(anims ?? donor.clips, slot.segments, fitsUnder(donor.root))), ...(it.kind === "victory" ? [] : mouthTracks(donor, slot))]);
+  const a = donor.mixer.clipAction(clip);
+  a.setLoop(THREE.LoopRepeat, Infinity);
+  a.play();
+  return { slot, anims, orig, entry: shown.entry, donor, shown, action: a, swap: null, halo: "model", props: "all", open: false };
+}
+// put a participant at its slot (the shown model and the hidden motion student alike)
+function placeAt(p, pos, yaw = 0) { p.root.position.fromArray(pos ?? [0, 0, 0]); p.root.rotation.set(0, yaw ?? 0, 0); p.root.updateMatrixWorld(true); }
+function placeMain(pos, yaw) { placeAt(model, pos, yaw); if (swap) placeAt(swap.donor, pos, yaw); }
+function attachOther(o) {
+  for (const p of otherPuppets(o)) placeAt(p, o.slot.anchor?.position, o.slot.anchor?.yaw);
+  if (o.shown === o.donor) scene.add(o.donor.root);
+  else { scene.add(o.shown.root); o.swap = bindSwap(o.shown, o.donor); } // bindSwap adds the (hidden) donor
+  applyOtherHalo(o);
+}
+function applyOtherHalo(o) {
+  haloFor(o.shown, o.swap, o.halo === "motion" && !o.swap ? "model" : o.halo);
+}
+function disposeOther(o) {
+  disposePuppet(o.donor);
+  if (o.shown !== o.donor) disposePuppet(o.shown);
+}
+const otherPuppets = (o) => (o.shown === o.donor ? [o.donor] : [o.donor, o.shown]);
+function cafeLook() {
+  if (!cafe) return { puppets: [], meshes: [], outlines: [] };
+  const puppets = [cafe.furn?.p, ...cafe.others.flatMap(otherPuppets)].filter(Boolean);
+  return {
+    puppets,
+    meshes: [...puppets.flatMap((p) => p.toonables), ...cafe.others.flatMap((o) => (o.swap ? o.swap.mouths.map((m) => m.mesh) : []))],
+    outlines: puppets.flatMap((p) => p.outlines),
+  };
+}
+// picks for the other slots, keyed by the slot's track name (only slots showing a different model)
+function cafePicks() {
+  const m = new Map();
+  for (const o of cafe?.others ?? []) if (o.entry !== o.orig) m.set(o.slot.trackName, o.entry);
+  return m;
+}
+function syncCafeOptions() {
+  const src = motionSrc ?? current; // with a motion swap, the motion student's interactions
+  const list = (src && cafeByFile.get(src.file)) ?? [];
+  const group = (label, items) => {
+    if (!items.length) return [];
+    const g = document.createElement("optgroup");
+    g.label = label;
+    g.append(...items.map((it) => new Option(cafeLabel(it, src.file), it.id)).sort((a, b) => a.text.localeCompare(b.text)));
+    return [g];
+  };
+  $("cafe").replaceChildren(new Option(list.length ? `无（可用 ${list.length} 个）` : "该学生没有可用互动", ""),
+    ...group("家具", list.filter((it) => it.kind !== "victory")), ...group("胜利", list.filter((it) => it.kind === "victory")));
+  $("cafe").disabled = !list.length;
+  $("cafe").value = cafe?.it.id ?? "";
+  syncCafeWith();
+}
+function syncCafeWith() {
+  const box = $("cafe-with");
+  box.replaceChildren();
+  box.classList.toggle("hidden", !cafe?.others.length);
+  if (partIndex() >= 0 && !cafe?.others[partIndex()]) setPickMode("model");
+  for (const [i, o] of (cafe?.others ?? []).entries()) {
+    const chip = document.createElement("button");
+    chip.className = "chip";
+    chip.title = `更改 ${title(o.orig)} 所扮演的角色`;
+    const img = document.createElement("img");
+    img.alt = "";
+    if (iconUrl(o.entry)) img.src = iconUrl(o.entry);
+    const text = document.createElement("span");
+    text.className = "chip-text";
+    const small = document.createElement("small");
+    small.textContent = o.entry === o.orig ? "一同" : `作为 ${title(o.orig)}`;
+    const name = document.createElement("b");
+    name.textContent = title(o.entry);
+    text.append(small, name);
+    chip.append(img, text);
+    chip.addEventListener("click", () => { setPickMode(`part:${i}`); setSidebar(true); $("search").focus(); });
+    box.append(chip);
+    const gear = document.createElement("button");
+    gear.className = "icon-btn small-icon";
+    gear.textContent = "⚙";
+    gear.title = gear.ariaLabel = `${title(o.entry)} 的光环与道具`;
+    gear.setAttribute("aria-expanded", String(o.open));
+    gear.addEventListener("click", () => { o.open = !o.open; syncCafeWith(); });
+    box.append(gear);
+    if (o.entry !== o.orig) {
+      const x = document.createElement("button");
+      x.className = "icon-btn";
+      x.textContent = "✕";
+      x.title = x.ariaLabel = `恢复 ${title(o.orig)}`;
+      x.addEventListener("click", () => setParticipant(i, o.orig));
+      box.append(x);
+    }
+  }
+  // per-participant halo / props (the main model uses the Halo and Props controls below)
+  const opts = $("cafe-opts");
+  opts.replaceChildren();
+  for (const o of cafe?.others ?? []) {
+    if (!o.open) continue;
+    const row = document.createElement("div");
+    row.className = "row wrap part-opts";
+    const who = document.createElement("b");
+    who.textContent = title(o.entry);
+    const field = (labelText, values, value, onChange) => {
+      const label = document.createElement("label");
+      label.className = "field inline";
+      const sel = document.createElement("select");
+      for (const [v, t, disabled] of values) { const op = new Option(t, v); op.disabled = !!disabled; sel.append(op); }
+      sel.value = value;
+      sel.addEventListener("change", () => onChange(sel.value));
+      label.append(labelText, sel);
+      return label;
+    };
+    row.append(who,
+      field("光环", [["model", "自带"], ["motion", `来自 ${title(o.orig)}`, !o.swap], ["off", "关闭"]],
+        o.halo === "motion" && !o.swap ? "model" : o.halo, (v) => { o.halo = v; applyOtherHalo(o); step(0); }),
+      field("道具", [["all", "全部"], ["noacc", "无配件"], ["none", "无"]], o.props, (v) => { o.props = v; step(0); }));
+    opts.append(row);
+  }
+  opts.classList.toggle("hidden", !opts.childElementCount);
+}
+async function setParticipant(i, entry) {
+  if (!cafe || !entry) return;
+  const c = cafe, o = c.others[i];
+  if (o.entry === entry) return;
+  $("bar-fill").style.width = "0";
+  show("loading");
+  try {
+    const n = await buildOther(c.it, c.clipName, o.slot, o.anims, entry);
+    if (cafe !== c) { disposeOther(n); return; }
+    Object.assign(n, { halo: o.halo, props: o.props, open: o.open });
+    disposeOther(o);
+    c.others[i] = n;
+    attachOther(n);
+    applyLook();
+    step(0);
+    updateHash();
+    show(null);
+  } catch (e) {
+    console.error(e);
+    $("error").textContent = `无法加载 ${title(entry)}：${e.message}`;
+    show("error");
+  }
+  syncCafeWith();
+}
+function fillAnimOptions() {
+  const clips = driver().clips;
+  $("anim").replaceChildren(...clips.map((c) => new Option(zhClip(c.name, furnitureZh), c.name)));
+  $("anim").value = action ? action.getClip().name : "";
+}
+function clearCafe() {
+  if (!cafe) return false;
+  if (model) placeMain(null);
+  if (cafe.furn) disposePuppet(cafe.furn.p);
+  cafe.others.forEach(disposeOther);
+  const host = cafe.host;
+  const clip = host.clips.find((c) => c.name === cafe.clipName);
+  if (clip) { host.mixer.uncacheClip(clip); host.clips.splice(host.clips.indexOf(clip), 1); }
+  cafe = null;
+  return true;
+}
+async function loadCafe(id, picks = new Map()) {
+  const token = ++cafeToken;
+  const it = cafeData?.interactions.find((x) => x.id === id);
+  if (!it || !model) {
+    if (clearCafe() && model) setClips();
+    syncCafeOptions();
+    updateHash();
+    return;
+  }
+  // the clip goes on the puppet that drives the animation: the motion student when swapping,
+  // whose pose (and mouth timing) is then copied onto the model as usual
+  const host = driver(), file = host.entry.file;
+  const mainSlot = it.studentSlots.find((s) => s.studentGlb === file);
+  if (!mainSlot) return;
+  $("bar-fill").style.width = "0";
+  show("loading");
+  let furn = null;
+  const others = [];
+  try {
+    const motions = async (slot) => {
+      if (!slot.motionGlb) return null; // victory: the student's own clips
+      $("loading-text").textContent = `正在加载 ${slot.motionGlb.split("/").pop()}…`;
+      return (await new GLTFLoader().parseAsync(await fetchAsset(slot.motionGlb), "")).animations;
+    };
+    const mainAnims = (await motions(mainSlot)) ?? [...host.clips];
+    if (it.furnitureGlb) {
+      $("loading-text").textContent = `正在加载 ${furnitureNames[it.furnitureId] ?? it.furnitureId}…`;
+      furn = furniturePuppet(await new GLTFLoader().parseAsync(await fetchAsset(it.furnitureGlb), ""), it.furnitureId);
+    }
+    const clipName = `${it.kind === "victory" ? "🏆" : "☕"} ${cafeLabel(it, file)}`;
+    for (const slot of it.studentSlots) {
+      if (slot === mainSlot) continue;
+      if (!byFile.get(slot.studentGlb)) { console.warn(`[cafe] no model for ${slot.studentGlb}`); continue; }
+      others.push(await buildOther(it, clipName, slot, await motions(slot), picks.get(slot.trackName)));
+    }
+    if (token !== cafeToken || driver() !== host) throw Object.assign(new Error("superseded"), { name: "AbortError" });
+
+    clearCafe();
+    host.clips.push(new THREE.AnimationClip(clipName, it.duration,
+      [...toTracks(spliceTracks(mainAnims, mainSlot.segments, fitsUnder(host.root))), ...(it.kind === "victory" ? [] : mouthTracks(host, mainSlot))]));
+    placeMain(mainSlot.anchor?.position, mainSlot.anchor?.yaw);
+    let furnRun = null;
+    if (furn) {
+      const acc = new Map();
+      const fits = fitsUnder(furn.root);
+      for (const tr of it.furnitureTracks) spliceTracks(furn.clips, tr.segments, fits, acc);
+      const a = furn.mixer.clipAction(new THREE.AnimationClip(it.furnitureId, it.duration, toTracks(acc)));
+      a.setLoop(THREE.LoopRepeat, Infinity);
+      a.play();
+      scene.add(furn.root);
+      furnRun = { p: furn, action: a };
+    }
+    others.forEach(attachOther);
+    cafe = { it, host, clipName, furn: furnRun, others };
+    applyLook();
+    fillAnimOptions();
+    playClip(clipName);
+    const reframe = !framedOnce || !$("keep-cam").checked; // like switching students: Keep camera leaves the view alone
+    framedOnce = true;
+    if (it.kind === "victory" && action) {
+      // victory clips often start mid-jump (Eimi (Battle) leaps onto Himari's bike): frame a settled pose
+      action.time = it.duration * 0.5;
+      frameModel(reframe);
+      action.time = 0;
+      step(0);
+    } else frameModel(reframe);
+    syncCafeOptions();
+    show(null);
+  } catch (e) {
+    if (furn) disposePuppet(furn);
+    others.forEach(disposeOther);
+    if (token !== cafeToken || e.name === "AbortError") return;
+    console.error(e);
+    $("error").textContent = `无法加载该互动：${e.message}`;
+    show("error");
+  }
+}
+function stepCafe(dt) {
+  if (!cafe) return;
+  const t = action && action.getClip().name === cafe.clipName ? action.time : 0;
+  if (cafe.furn) {
+    const { p, action: a } = cafe.furn;
+    a.time = t;
+    p.mixer.update(0);
+    p.root.updateMatrixWorld(true);
+    hideCollapsedOutlines(p);
+  }
+  for (const o of cafe.others) {
+    o.action.time = t;
+    o.donor.mixer.update(0);
+    if (o.swap) {
+      o.shown.mixer.update(dt); // the model's own idle, for bones the donor doesn't have
+      applySwap(o.shown, o.swap);
+      for (const { mesh } of o.swap.mouths) mesh.visible = mesh.morphTargetInfluences[0] < 0.99999;
+    }
+    propsFor(o.donor, o.shown, o.swap, o.props, o.action.getClip());
+    if (!o.swap) syncMouthBodies(o.shown, false);
+    for (const p of otherPuppets(o)) {
+      applySquash(p);
+      p.root.updateMatrixWorld(true);
+      hideCollapsedOutlines(p);
+    }
+  }
+}
+$("cafe").addEventListener("change", (e) => loadCafe(e.target.value));
+
+// ---------- render loop ----------
+const clock = new THREE.Clock();
+let uiTick = 0;
+renderer.setAnimationLoop(() => {
+  if (exporting) return;
+  const dt = clock.getDelta();
+  if (model) {
+    if (playing && !scrubbing) step(dt * Number($("speed").value));
+    if (action && ++uiTick % 4 === 0) {
+      const dur = action.getClip().duration || 1;
+      const t = action.time % (dur + 1e-6);
+      if (!scrubbing) $("scrub").value = String(t / dur);
+      $("time").textContent = `${t.toFixed(2)} / ${dur.toFixed(2)} s`;
+    }
+  }
+  controls.update();
+  renderer.render(scene, camera);
+});
+
+await refreshCacheState();
+fromHash();
