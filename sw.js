@@ -1,7 +1,7 @@
 // 蔚蓝档案动作互换 · 离线壳缓存（Service Worker）
 // 目标：第二次打开时页面外壳（HTML/CSS/JS/vendor）全部走本地缓存，秒开；
 // 模型 GLB 由 app.js 自己写 Cache Storage，这里不重复管。
-const VERSION = "mx3ew8za";
+const VERSION = "mx3ges33";
 const CACHE = "ba-shell-" + VERSION;
 
 // 首屏需要的东西，装 SW 时一次性拿下来

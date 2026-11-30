@@ -232,10 +232,14 @@ function outputSize(s, fmt) {
 const exportSpeed = (s) => (s.speed === "auto" || !(Number(s.speed) > 0) ? lastInfo.speed : Number(s.speed));
 
 // frame times: one loop of [start, end) at the chosen export speed
+// 手机上内存和 CPU 都吃紧，帧数太多会长时间占着主线程、看起来像卡死。
+const MOBILE_FRAME_CAP = 360;
+
 function frameTimes(s) {
   const speed = exportSpeed(s);
   const span = Math.max(0, range.end - range.start);
-  const n = Math.max(1, Math.round((span / speed) * s.fps));
+  let n = Math.max(1, Math.round((span / speed) * s.fps));
+  if (MOBILE && n > MOBILE_FRAME_CAP) n = MOBILE_FRAME_CAP;
   return Array.from({ length: n }, (_, i) => range.start + (i * speed) / s.fps);
 }
 
@@ -252,6 +256,7 @@ function updateSummary() {
     const cap = s.format === "gif" ? GIF_MAX_FPS : 60;
     if (speed < 1 && s.fps < cap) text += `｜想更顺滑可把帧率调到 ${cap} fps`;
     if (MOBILE && n > 600) text += "｜手机上帧数太多会很慢，可以缩短时长或降帧率";
+    if (MOBILE && n === MOBILE_FRAME_CAP) text += `｜手机上已自动截短到 ${MOBILE_FRAME_CAP} 帧`;
     if (range.end <= range.start) text = "结束时间必须晚于开始时间。";
   }
   dialog.querySelector(".export-summary").textContent = text;

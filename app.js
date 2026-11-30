@@ -645,11 +645,16 @@ async function download(m, onProgress, signal) {
   };
 
   let blob = null;
-  // 先走本地 /m/ 代理；纯静态托管下这里 404，接着走直连 + 镜像
-  try {
-    blob = await attempt(url);
-  } catch (e) {
-    if (signal?.aborted) throw e;
+  // ① 本地 /m/ 代理（本机版）；② 同源自带的 models/（常用学生随站点一起发布，任何网络都能拿）；
+  // ③ 直连 GitHub + 镜像。
+  const bundled = new URL(`./models/${encodeURIComponent(m.file)}`, import.meta.url).href;
+  for (const target of [url, bundled]) {
+    try {
+      blob = await attempt(target);
+      break;
+    } catch (e) {
+      if (signal?.aborted) throw e;
+    }
   }
   if (!blob) {
     const targets = mirrorList(m.file);
@@ -2321,6 +2326,7 @@ $("export-btn").addEventListener("click", async () => {
     console.error(e);
   }
 });
+
 // ---------- random pick & swap ----------
 // Picks from the students currently listed (so search and "Downloaded only" narrow it down).
 function randomPick() {
