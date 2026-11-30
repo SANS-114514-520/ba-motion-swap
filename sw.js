@@ -2,7 +2,7 @@
 // 目标：第二次打开时页面外壳走本地缓存，秒开。
 // 注意：three.js 那 2 MB 不在安装阶段下载（手机上会白占带宽、拖慢首屏），
 // 改成第一次真正用到时再顺手缓存（见下面 /vendor/ 分支）。
-const VERSION = "mx3h7g45";
+const VERSION = "mx3i58uz";
 const CACHE = "ba-shell-" + VERSION;
 
 // 首屏真正用到的小文件，装 SW 时一次性拿下来（合计约 200 KB）
