@@ -73,9 +73,22 @@ const byName = new Map(models.map((m) => [m.name, m]));
 // 走本地服务器的 /m/ 代理：首次回源 GitHub，之后直接用本机磁盘缓存（见 serve.mjs）
 const repoUrl = (path) =>
   new URL(`./m/${path.split("/").map(encodeURIComponent).join("/")}`, import.meta.url).href;
-// 纯静态托管（比如 GitHub Pages / Cloudflare Pages）没有 /m/ 代理，这里留一条直连 GitHub 的退路
-const upstreamUrl = (path) =>
+// 纯静态托管（比如 GitHub Pages / Cloudflare Pages）没有 /m/ 代理，这里留一条直连 GitHub 的退路。
+// 国内直连 raw.githubusercontent 常常只有十几 KB/s，所以准备几个镜像，慢就换下一个。
+const rawUrl = (path) =>
   `https://raw.githubusercontent.com/${manifest.repo}/${manifest.commit}/${path.split("/").map(encodeURIComponent).join("/")}`;
+const mirrorList = (path) => {
+  const enc = path.split("/").map(encodeURIComponent).join("/");
+  const raw = rawUrl(path);
+  return [
+    raw,
+    `https://ghproxy.net/${raw}`,
+    `https://gh-proxy.com/${raw}`,
+    `https://cdn.jsdelivr.net/gh/${manifest.repo}@${manifest.commit}/${enc}`,
+  ];
+};
+// 兼容旧引用：默认第一个（直连）
+const upstreamUrl = (path) => rawUrl(path);
 const modelUrl = (m) => repoUrl(m.file);
 // 中文译名表：罗马音 / 英文形态 → 简体中文（由 tools/build-names-zh.mjs 生成）
 const namesZh = await fetch("./names-zh.json")
@@ -474,44 +487,177 @@ async function safeCacheGet(url) {
 async function safeCachePut(url, blob) {
   try { await cachePut(url, blob); } catch (e) { console.warn("写入浏览器缓存失败，本次仍可正常使用", e); }
 }
+// 浏览器端多连接分段下载：GitHub 对单条连接限速很死（实测 15–40 KB/s），
+// 但支持 Range，切成小块并行拉能把总速度抬上去（实测 8 条约 130 KB/s）。
+const PAR_CHUNK = 256 * 1024;
+const PAR_WORKERS = 6;
+
+async function probeRange(url, signal) {
+  const ctl = new AbortController();
+  const onAbort = () => ctl.abort();
+  signal?.addEventListener("abort", onAbort, { once: true });
+  const timer = setTimeout(() => ctl.abort(), 8000);
+  try {
+    const res = await fetch(url, { headers: { range: "bytes=0-0" }, signal: ctl.signal });
+    const cr = res.headers.get("content-range");
+    const total = cr ? Number(cr.split("/")[1]) : 0;
+    const ranged = res.status === 206 && total > 0;
+    try { res.body?.cancel?.(); } catch {}
+    return ranged ? { url, total } : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+async function parallelFetch({ urls, onProgress, signal }) {
+  const probes = await Promise.all(urls.map((u) => probeRange(u, signal)));
+  const usable = probes.filter(Boolean);
+  if (!usable.length) return null;
+  const total = usable[0].total;
+  const mirrors = usable.filter((p) => p.total === total).map((p) => p.url);
+  if (total < 512 * 1024) return null;
+
+  const buf = new Uint8Array(total);
+  const count = Math.ceil(total / PAR_CHUNK);
+  let next = 0;
+  let got = 0;
+
+  const worker = async (offset) => {
+    for (;;) {
+      if (signal?.aborted) throw new DOMException("已取消", "AbortError");
+      const i = next++;
+      if (i >= count) return;
+      const start = i * PAR_CHUNK;
+      const end = Math.min(total - 1, start + PAR_CHUNK - 1);
+      let done = false;
+      let lastErr = null;
+      for (let a = 0; a < mirrors.length * 2 && !done; a++) {
+        const target = mirrors[(offset + a) % mirrors.length];
+        try {
+          const res = await fetch(target, {
+            headers: { range: `bytes=${start}-${end}` },
+            signal,
+            priority: "high",
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const reader = res.body.getReader();
+          let off = start;
+          for (;;) {
+            const { done: end_, value } = await reader.read();
+            if (end_) break;
+            buf.set(value, off);
+            off += value.length;
+            got += value.length;
+            onProgress?.(got, total);
+          }
+          if (off !== end + 1) throw new Error("分片不完整");
+          done = true;
+        } catch (e) {
+          if (signal?.aborted) throw e;
+          lastErr = e;
+          await new Promise((r) => setTimeout(r, 300));
+        }
+      }
+      if (!done) throw lastErr ?? new Error("分段下载失败");
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(PAR_WORKERS, count) }, (_, k) => worker(k)));
+  return new Blob([buf], { type: "model/gltf-binary" });
+}
+
 async function download(m, onProgress, signal) {
   const url = modelUrl(m);
   const hit = await safeCacheGet(url);
   if (hit) return hit.arrayBuffer();
   requestPersist();
-  // 第一次失败（断网抖动 / 连接被重置）自动重试一次，HTTP 错误不重试
-  const tryFetch = async (target) => {
-    try {
-      return await fetch(target, { signal, priority: "high" });
-    } catch (e) {
-      if (signal?.aborted) throw e;
-      await new Promise((r) => setTimeout(r, 700));
-      return await fetch(target, { signal, priority: "high" });
+
+  // 把整条响应读完；4 秒才拿到不到 120KB 就判定这条线路太慢，换下一个镜像
+  // （最后一个候选加 patient：再慢也读完，免得全都不达标时报错）
+  const readAll = async (res, patient) => {
+    const total = Number(res.headers.get("content-length")) || m.size;
+    const reader = res.body.getReader();
+    const chunks = [];
+    let got = 0;
+    const started = performance.now();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      got += value.length;
+      onProgress?.(got, total);
+      const secs = (performance.now() - started) / 1000;
+      if (!patient && secs > 4 && got < 120 * 1024 && total > 400 * 1024) {
+        try { await reader.cancel(); } catch {}
+        const slow = new Error("线路太慢，换镜像");
+        slow.slow = true;
+        throw slow;
+      }
     }
+    return new Blob(chunks, { type: "model/gltf-binary" });
   };
-  let res = null;
+
+  // 12 秒还没收到响应头就算这条线路不通，换下一个（首字节之后的传输不再计时）
+  const fetchFirstByte = (target, ms = 12000) => {
+    const ctl = new AbortController();
+    const onAbort = () => ctl.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const timer = setTimeout(() => ctl.abort(), ms);
+    return fetch(target, { signal: ctl.signal, priority: "high" }).finally(() => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    });
+  };
+
+  // 单个地址：失败（断网抖动 / 连接被重置）重试一次；HTTP 错误与「太慢」不重试
+  const attempt = async (target, patient = false) => {
+    let lastErr = null;
+    for (let i = 0; i < 2; i++) {
+      if (signal?.aborted) throw new DOMException("已取消", "AbortError");
+      try {
+        const res = await fetchFirstByte(target);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return await readAll(res, patient);
+      } catch (e) {
+        if (signal?.aborted) throw e;
+        lastErr = e;
+        if (e.slow || e.message.startsWith("HTTP ") || e.name === "AbortError") break;
+        await new Promise((r) => setTimeout(r, 600));
+      }
+    }
+    throw lastErr;
+  };
+
+  let blob = null;
+  // 先走本地 /m/ 代理；纯静态托管下这里 404，接着走直连 + 镜像
   try {
-    res = await tryFetch(url);
+    blob = await attempt(url);
   } catch (e) {
     if (signal?.aborted) throw e;
   }
-  if (!res || !res.ok) {
-    // 没有本地服务（纯静态托管）或代理出错时，直接回源 GitHub
-    res = await tryFetch(upstreamUrl(m.file));
-    if (!res.ok) throw new Error(`GitHub returned HTTP ${res.status}`);
+  if (!blob) {
+    const targets = mirrorList(m.file);
+    // 直连 GitHub 单条连接只有几十 KB/s，先试多连接分段（快好几倍），不行再退回单流
+    try {
+      blob = await parallelFetch({ urls: targets, onProgress, signal });
+    } catch (e) {
+      if (signal?.aborted) throw e;
+    }
+    let lastErr = null;
+    for (let i = 0; !blob && i < targets.length; i++) {
+      if (signal?.aborted) throw new DOMException("已取消", "AbortError");
+      try {
+        blob = await attempt(targets[i], i === targets.length - 1);
+        break;
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    if (!blob) throw lastErr ?? new Error("模型下载失败");
   }
-  const total = Number(res.headers.get("content-length")) || m.size;
-  const reader = res.body.getReader();
-  const chunks = [];
-  let got = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    got += value.length;
-    onProgress?.(got, total);
-  }
-  const blob = new Blob(chunks, { type: "model/gltf-binary" });
   await safeCachePut(url, blob);
   cached.add(m.name);
   return blob.arrayBuffer();
@@ -2287,8 +2433,12 @@ const CAFE_PATH = "furniture/cafe_interactions.json";
 const cafeData = await (async () => {
   const viaProxy = await fetch(repoUrl(CAFE_PATH)).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   if (viaProxy) return viaProxy;
-  // 静态托管没有 /m/ 代理时回源 GitHub
-  return fetch(upstreamUrl(CAFE_PATH)).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  // 静态托管没有 /m/ 代理时按「直连 → 镜像」顺序回源 GitHub
+  for (const target of mirrorList(CAFE_PATH)) {
+    const data = await fetch(target).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    if (data) return data;
+  }
+  return null;
 })();
 const byFile = new Map(models.map((m) => [m.file, m]));
 // in-game furniture names (SchaleDB; fandom wiki for the one SchaleDB lacks), keyed by furniture id
@@ -2372,10 +2522,20 @@ async function fetchAsset(path, signal) {
     if (signal?.aborted) throw e;
   }
   if (!res || !res.ok) {
-    // 纯静态托管没有 /m/ 代理，直接回源 GitHub
-    const direct = await fetch(upstreamUrl(path), { signal });
-    if (!direct.ok) throw new Error(`HTTP ${direct.status} for ${path}`);
-    res = direct;
+    // 纯静态托管没有 /m/ 代理，按「直连 → 镜像」顺序回源 GitHub
+    let lastErr = null;
+    for (const target of mirrorList(path)) {
+      if (signal?.aborted) throw new DOMException("已取消", "AbortError");
+      try {
+        const direct = await fetch(target, { signal });
+        if (!direct.ok) throw new Error(`HTTP ${direct.status} for ${path}`);
+        res = direct;
+        break;
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    if (!res) throw lastErr ?? new Error(`无法获取 ${path}`);
   }
   const blob = await res.blob();
   await cachePut(url, blob);
