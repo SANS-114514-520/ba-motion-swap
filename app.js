@@ -2717,6 +2717,10 @@ const CAFE_PATH = "furniture/cafe_interactions.json";
 // 数据到齐后再补「家具 / 胜利 / 共享」标签，并刷新互动下拉。
 let cafeData = null;
 const cafeByFile = new Map();
+// 下面这两张表原来在 cafeReady 的立即执行函数里面，后来被外面的 cafeLabel 用到会报
+// 「byFile is not defined」，所以提到外层声明（加载仍然放在 cafeReady 里做）
+const byFile = new Map(models.map((m) => [m.file, m]));
+let furnitureNames = {};
 const cafeReady = (async () => {
   cafeData = await (async () => {
   const viaProxy = await fetch(repoUrl(CAFE_PATH)).then((r) => (r.ok ? r.json() : null)).catch(() => null);
@@ -2728,9 +2732,8 @@ const cafeReady = (async () => {
   }
   return null;
 })();
-const byFile = new Map(models.map((m) => [m.file, m]));
 // in-game furniture names (SchaleDB; fandom wiki for the one SchaleDB lacks), keyed by furniture id
-const furnitureNames = await fetch("./furniture-names.json").then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
+furnitureNames = await fetch("./furniture-names.json").then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
 // "Together" interactions: the game plays a piece's MakeTrack groups (each student's own seat) and its
 // RequiredTrack + AddTrack groups side by side when those students are all in the cafe, but the export lists
 // each group separately (e.g. the Tea Party Table: Seia + Mika, and Nagisa). Combine the groups that fit
