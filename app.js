@@ -2645,6 +2645,43 @@ const toggleShortcuts = () => (shortcuts.open ? shortcuts.close() : shortcuts.sh
 $("shortcuts-btn").addEventListener("click", toggleShortcuts);
 $("close-shortcuts").addEventListener("click", () => shortcuts.close());
 shortcuts.addEventListener("click", (e) => { if (e.target === shortcuts) shortcuts.close(); });
+
+// ---------- 实验区：枪械 / 光环互换（密码解锁） ----------
+const LAB_PASS = "114514";
+const LAB_KEY = "ba-lab-unlocked";
+const labDialog = $("lab-dialog");
+const labMsg = $("lab-msg");
+const labLock = $("lab-lock");
+const setLab = (on) => {
+  document.body.classList.toggle("lab", on);
+  try { localStorage.setItem(LAB_KEY, on ? "1" : "0"); } catch {}
+  labLock.hidden = !on;
+};
+try { if (localStorage.getItem(LAB_KEY) === "1") document.body.classList.add("lab"); } catch {}
+$("lab-btn")?.addEventListener("click", () => {
+  labMsg.hidden = true;
+  $("lab-pass").value = "";
+  labLock.hidden = !document.body.classList.contains("lab");
+  labDialog.showModal();
+  setTimeout(() => $("lab-pass").focus(), 30);
+});
+$("close-lab")?.addEventListener("click", () => labDialog.close());
+labDialog?.addEventListener("click", (e) => { if (e.target === labDialog) labDialog.close(); });
+$("lab-form")?.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const v = $("lab-pass").value.trim();
+  if (v === LAB_PASS) {
+    setLab(true);
+    labDialog.close();
+  } else {
+    labMsg.hidden = false;
+    labMsg.textContent = v ? "密码不对，再试试。" : "请输入密码。";
+  }
+});
+labLock?.addEventListener("click", () => {
+  setLab(false);
+  labDialog.close();
+});
 addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const tag = document.activeElement?.tagName;

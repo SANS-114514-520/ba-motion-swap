@@ -349,3 +349,18 @@ kbd {
 @media (prefers-reduced-motion: reduce) { .filter-btn .chevron { transition: none; } }
 .filter-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .filter-select { font: inherit; font-size: 12px; padding: 1px 4px; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+
+/* ---------- 实验区（枪械 / 光环互换） ---------- */
+#lab-dialog {
+  width: min(420px, calc(100vw - 32px));
+  padding: 0; border: 1px solid var(--line); border-radius: 14px;
+  background: var(--panel); color: var(--text); box-shadow: 0 20px 60px rgba(0,0,0,.35);
+}
+#lab-dialog::backdrop { background: rgba(10, 14, 20, .55); backdrop-filter: blur(2px); }
+.lab-form { display: flex; gap: 8px; align-items: center; }
+.lab-form input {
+  flex: 1 1 auto; min-width: 0; padding: 7px 10px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text);
+}
+.lab-only { display: none !important; }
+body.lab .lab-only { display: inline-flex !important; }

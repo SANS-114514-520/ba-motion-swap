@@ -1,0 +1,38 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>lab probe</title>
+<style>html,body{margin:0;background:#111;color:#0f0;font:13px/1.5 Consolas,monospace}
+#out{padding:6px;background:#000;white-space:pre-wrap}
+iframe{display:block;width:1440px;height:820px;border:0;background:#fff}</style></head>
+<body>
+<div id="out">start</div>
+<iframe id="f"></iframe>
+<script type="module">
+  const out = document.getElementById("out");
+  const f = document.getElementById("f");
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const log = (s) => { out.textContent += "\n" + s; };
+  const params = new URLSearchParams(location.search);
+  const pass = params.get("pass") ?? "114514";
+  f.src = "./#model=" + encodeURIComponent("爱莉");
+  for (let i = 0; i < 200; i++) {
+    const d = f.contentDocument;
+    const btn = d && d.getElementById("lab-btn");
+    if (btn) break;
+    await wait(250);
+  }
+  const d = f.contentDocument;
+  await wait(1500);
+  const rows = () => [...d.querySelectorAll(".lab-only")].map((el) => getComputedStyle(el).display).join(",");
+  const haloLabel = d.querySelector("#halo-src")?.closest("label");
+  log("解锁前 lab-only display = " + rows() + " / 光环行 display = " + (haloLabel ? getComputedStyle(haloLabel).display : "?"));
+  d.getElementById("lab-btn").click();
+  await wait(300);
+  log("对话框 open = " + d.getElementById("lab-dialog").open);
+  d.getElementById("lab-pass").value = pass;
+  d.getElementById("lab-form").dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+  await wait(500);
+  log("解锁后 body.lab = " + d.body.classList.contains("lab"));
+  log("解锁后 lab-only display = " + rows());
+  log("对话框 open(应false) = " + d.getElementById("lab-dialog").open);
+</script>
+</body></html>
