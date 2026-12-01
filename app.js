@@ -1250,7 +1250,7 @@ function applyOptionalProps() {
   if (!d) return;
   propsFor(d, model, swap, $("props").value, action?.getClip());
   // 借了别人的枪械时，模型自带的那把保持隐藏（道具选项不该把它放出来）
-  if (model && partChoice("gun")) for (const o of meshesNamed(model.root, /_weapon(_\d+)?$/i)) o.visible = false;
+  if (model && partChoice("gun")) for (const o of model.ownWeapons ?? []) o.visible = false;
 }
 // d = the puppet playing the clip, model = the one shown (the same without a swap)
 function propsFor(d, model, swap, mode, clip) {
@@ -1831,7 +1831,7 @@ async function load(modelEntry, motionEntry, wantAnim) {
     if (model) unbindSwap(model, swap);
     swap = null;
     action = null;
-    if (newModel) { disposePuppet(model); model = newModel; scene.add(model.root); model.needsFraming = true; }
+    if (newModel) { disposePuppet(model); model = newModel; scene.add(model.root); model.needsFraming = true; model.ownWeapons = collectOwnWeapons(model.root); }
     else model.mixer.stopAllAction();
     const donor = motionEntry ? (keepDonor ? oldDonor : newDonor) : null;
     if (oldDonor && oldDonor !== donor) disposePuppet(oldDonor);
@@ -1842,6 +1842,7 @@ async function load(modelEntry, motionEntry, wantAnim) {
     syncHaloOptions();
     resetPartsForNewModel();
     applyLook();
+    applyPartOverrides(); // 模型换好之后立刻按当前下拉重算一次枪械/光环
     setClips(wantAnim);
     syncCafeOptions();
     $("retarget-note").classList.add("hidden");
@@ -1998,6 +1999,19 @@ function meshesNamed(root, re) {
   return out;
 }
 
+// 模型自带的武器网格：名字里带 weapon 的，或蒙皮骨骼里挂着 weapon 骨骼的
+// （不同角色命名不一样：有的是 Bip001_Weapon，有的干脆叫 Aru_Original_Weapon）
+function collectOwnWeapons(root) {
+  const out = [];
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    const byName = /weapon/i.test(o.name ?? "");
+    const byBone = !!o.skeleton?.bones?.some((b) => /weapon/i.test(b.name ?? ""));
+    if (byName || byBone) out.push(o);
+  });
+  return out;
+}
+
 function nodeNamed(root, re) {
   let hit = null;
   root.traverse((o) => { if (!hit && re.test(o.name)) hit = o; });
@@ -2014,18 +2028,13 @@ function clearPartClones(key) {
   partClones[key].length = 0;
 }
 
-// 蒙皮网格按当前姿势烘成静态网格（武器是刚体，这样最省事也最稳）
+// 蒙皮网格按当前姿势烘一次（三个 applyBoneTransform 的结果是「网格本地坐标」，
+// 所以挂到目标骨骼时再乘一次骨骼相对变换正好一次，不会重复变换）
 function bakeRigid(mesh) {
   const geo = mesh.geometry.clone();
-  const pos = geo.attributes.position;
-  if (mesh.isSkinnedMesh && pos) {
-    const v = new THREE.Vector3();
-    for (let i = 0; i < pos.count; i++) {
-      v.fromBufferAttribute(pos, i);
-      mesh.applyBoneTransform(i, v);
-      pos.setXYZ(i, v.x, v.y, v.z);
-    }
-    pos.needsUpdate = true;
+  // 关键：顶点保持「网格本地坐标」，不要在这里烘骨骼姿势。
+  // 挂载时会乘上「源武器骨 → 目标武器骨」的相对变换，再烘一次等于做了两遍。
+  if (mesh.isSkinnedMesh) {
     geo.deleteAttribute("skinIndex");
     geo.deleteAttribute("skinWeight");
     geo.computeVertexNormals();
@@ -2048,20 +2057,49 @@ function registerPartMesh(clone, srcMesh) {
 
 async function applyGunSwap(pick) {
   const token = ++partToken.gun;
+  const dbg = (() => {
+    if (!location.search.includes("partsdebug")) return () => {};
+    let d = document.getElementById("__partinfo");
+    if (!d) {
+      d = document.createElement("pre");
+      d.id = "__partinfo";
+      d.style.cssText = "position:fixed;left:0;bottom:0;z-index:9999;background:#000;color:#0f0;font:12px/1.4 monospace;padding:6px;margin:0;max-width:72vw;white-space:pre-wrap";
+      document.body.append(d);
+      d.textContent = "";
+    }
+    return (t) => { d.textContent += t + "\n"; };
+  })();
+  dbg(`进入 pick=${pick?.file ?? pick} model=${!!model}`);
   clearPartClones("gun");
   if (!model) return;
-  const own = meshesNamed(model.root, /_weapon(_\d+)?$/i);
+  // 自带武器用「模型加载时的快照」，不要每次重新遍历 —— 否则会把自己刚克隆上去的借来武器也当成自带武器藏掉
+  const own = model.ownWeapons ?? [];
   if (pick !== "off") { const sel = $("props")?.value; if (sel !== "none") for (const o of own) o.visible = !pick; }
   else for (const o of own) o.visible = false;
   if (!pick || pick === "off") return;
   let donor;
-  try { donor = await partPuppet(pick); } catch (e) { console.warn("借用枪械失败", e); return; }
+  try { donor = await partPuppet(pick); dbg("借用模型已就绪 " + (donor?.root?.children?.length ?? "?")); } catch (e) { dbg("借用失败：" + e.message); console.warn("借用枪械失败", e); return; }
   if (token !== partToken.gun || !model) return;
   donor.root.updateMatrixWorld(true);
   model.root.updateMatrixWorld(true);
   const srcBone = nodeNamed(donor.root, /^Bip001[_ ]Weapon$/i);
   const dstBone = nodeNamed(model.root, /^Bip001[_ ]Weapon$/i);
   const srcWeapons = meshesNamed(donor.root, /_weapon(_\d+)?$/i);
+  if (location.search.includes("partsdebug")) {
+    let d = document.getElementById("__partinfo");
+    if (!d) {
+      d = document.createElement("pre");
+      d.id = "__partinfo";
+      d.style.cssText = "position:fixed;left:0;bottom:0;z-index:9999;background:#000;color:#0f0;font:12px/1.4 monospace;padding:6px;margin:0;max-width:70vw;white-space:pre-wrap";
+      document.body.append(d);
+    }
+    const names = (root, re) => { const out = []; root.traverse((o) => { if (o.name && re.test(o.name)) out.push(o.name); }); return out; };
+    d.textContent =
+      `pick=${pick?.file ?? pick}\nsrcBone=${srcBone?.name ?? "无"}\ndstBone=${dstBone?.name ?? "无"}\n` +
+      `srcWeapons=${srcWeapons.map((w) => w.name).join(",") || "无"}\n` +
+      `donor 所有 weapon 名=${names(donor.root, /weapon/i).slice(0, 8).join(",")}\n` +
+      `model 所有 weapon 名=${names(model.root, /weapon/i).slice(0, 8).join(",")}`;
+  }
   if (!srcBone || !dstBone || !srcWeapons.length) return;
   const inv = new THREE.Matrix4().copy(srcBone.matrixWorld).invert();
   for (const w of srcWeapons) {
@@ -2078,6 +2116,8 @@ async function applyGunSwap(pick) {
   applyMaterialForClones("gun");
   // 借了别人的枪：把模型自带的武器彻底藏起来（道具/姿态刷新可能又把它放出来）
   for (const o of own) o.visible = false;
+  // 借来的枪必须可见：前面 propsFor/道具过滤可能把它们顺手藏了
+  for (const c of partClones.gun) c.visible = true;
 }
 
 async function applyHaloSwap(pick) {
@@ -3245,6 +3285,27 @@ renderer.setAnimationLoop(() => {
     }
   }
   controls.update();
+  // 枪械/光环来源下拉：除了 change 事件，这里再兜底轮询一次（事件的时序在某些情况下会漏）
+  if (++uiTick % 30 === 0) {
+    try {
+      applyPartOverrides();
+      if (location.search.includes("partsdebug")) {
+        let b = document.getElementById("__partbar");
+        if (!b) {
+          b = document.createElement("pre");
+          b.id = "__partbar";
+          b.style.cssText = "position:fixed;left:0;top:0;z-index:9999;background:#000c;color:#0f0;font:12px monospace;padding:4px;margin:0";
+          document.body.append(b);
+        }
+        const pick = partChoice("gun");
+        const c = partClones.gun[0];
+        b.textContent = `pick=${pick === "off" ? "off" : pick?.name ?? "空"} applied=${partApplied.gun} clones=${partClones.gun.length} vis=${c ? c.visible : "-"} inScene=${c ? !!c.parent : "-"} model=${!!model}`;
+        document.title = b.textContent;
+      }
+    } catch (e) {
+      console.warn("部件来源刷新失败", e);
+    }
+  }
   renderer.render(scene, camera);
 });
 

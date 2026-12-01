@@ -1,0 +1,15 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>wait probe</title>
+<style>html,body{margin:0;background:#111}iframe{width:1460px;height:760px;border:0;background:#fff}</style></head>
+<body>
+<!-- 这张图由测试服务器的 /_slow 在 45 秒后才返回，浏览器要等它才触发 load，
+     这样无头截图就会「等页面真正稳定下来」再截，不会被虚拟时间打断。 -->
+<img src="/_slow?ms=45000" alt="" style="position:absolute;left:-10px;top:-10px;width:1px;height:1px">
+<iframe id="f"></iframe>
+<script>
+  const q = new URLSearchParams(location.search);
+  const gun = q.get("gun") || "Shiroko";
+  const m = q.get("m") || "Aru (Dress)";
+  document.getElementById("f").src = "./_swap.html?gun=" + encodeURIComponent(gun) + "&m=" + encodeURIComponent(m);
+</script>
+</body></html>
