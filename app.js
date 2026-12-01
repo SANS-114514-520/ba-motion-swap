@@ -2069,6 +2069,8 @@ async function applyGunSwap(pick) {
     const clone = bakeRigid(w);
     const local = new THREE.Matrix4().multiplyMatrices(inv, w.matrixWorld);
     local.decompose(clone.position, clone.quaternion, clone.scale);
+    // bakeRigid 里把 matrixAutoUpdate 关了：position/quaternion/scale 得手动烘进 matrix，否则挂上去等于没变换
+    clone.updateMatrix();
     dstBone.add(clone);
     partClones.gun.push(clone);
     registerPartMesh(clone, w);
