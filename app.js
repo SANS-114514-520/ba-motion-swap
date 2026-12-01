@@ -1933,14 +1933,26 @@ function applyHalo() {
   const pick = partChoice("halo");
   if (pick && model) for (const h of model.haloMeshes ?? []) h.visible = false;
 }
+// 换父节点但保持世界变换不变（否则遇到父级带缩放的骨骼，光环会被放大/缩小成巨型圆环）
+function reparentKeepWorld(obj, newParent) {
+  if (obj.parent === newParent) return;
+  obj.updateWorldMatrix(true, false);
+  const world = obj.matrixWorld.clone();
+  newParent.updateWorldMatrix(true, false);
+  newParent.add(obj);
+  const local = new THREE.Matrix4().copy(newParent.matrixWorld).invert().multiply(world);
+  local.decompose(obj.position, obj.quaternion, obj.scale);
+  obj.updateMatrix();
+}
+
 function haloFor(model, swap, mode) {
   const borrowed = !!(swap && mode === "motion" && model.head);
   for (const h of model.haloMeshes) h.visible = mode === "model" || (mode === "motion" && !borrowed);
   if (!swap) return;
   for (const { obj, parent } of swap.donor.haloRoots) {
     const target = borrowed && obj.parent === parent && parent?.isBone && /head/i.test(parent.name) ? model.head : parent;
-    if (borrowed && target === model.head) model.head.add(obj); // keeps its head-relative offset & animation
-    else if (!borrowed && obj.parent !== parent) parent.add(obj);
+    if (borrowed && target === model.head) reparentKeepWorld(obj, model.head); // 保持原来的大小和相对位置
+    else if (!borrowed && obj.parent !== parent) reparentKeepWorld(obj, parent);
   }
   for (const h of swap.donor.haloMeshes) h.visible = borrowed && h.parent !== null && isUnder(h, model.root);
 }
