@@ -18,7 +18,7 @@
   // 第二次打开时页面外壳走本地缓存（见 sw.js），首次装好之后基本秒开。
   if ("serviceWorker" in navigator) {
     addEventListener("load", () => {
-      navigator.serviceWorker.register("./sw.js").catch((e) => console.warn("离线缓存注册失败（不影响使用）", e));
+      navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).catch((e) => console.warn("离线缓存注册失败（不影响使用）", e));
     });
   }
 </script>
@@ -297,7 +297,7 @@ try {
   }
 } catch (e) {}
 </script>
-<script type="module" src="./app.js"></script>
+<script type="module" src="./app.js?v=mx4reu79"></script>
 
 </body>
 </html>
