@@ -2073,17 +2073,26 @@ async function applyGunSwap(pick) {
   clearPartClones("gun");
   if (!model) return;
   // 自带武器用「模型加载时的快照」，不要每次重新遍历 —— 否则会把自己刚克隆上去的借来武器也当成自带武器藏掉
-  const own = model.ownWeapons ?? [];
+  // 快照可能是空的（例如模型对象被替换过）：为空就现场重建，别让交换静默失效
+  const own = (model.ownWeapons && model.ownWeapons.length) ? model.ownWeapons : (model.ownWeapons = collectOwnWeapons(model.root));
   if (pick !== "off") { const sel = $("props")?.value; if (sel !== "none") for (const o of own) o.visible = !pick; }
   else for (const o of own) o.visible = false;
   if (!pick || pick === "off") return;
   let donor;
   try { donor = await partPuppet(pick); dbg("借用模型已就绪 " + (donor?.root?.children?.length ?? "?")); } catch (e) { dbg("借用失败：" + e.message); console.warn("借用枪械失败", e); return; }
-  if (token !== partToken.gun || !model) return;
+  if (!model) return; // 注意：这里不再因为 token 变化就放弃 —— 否则 change 事件与轮询同时触发时会互相取消，最后谁都不挂
   donor.root.updateMatrixWorld(true);
   model.root.updateMatrixWorld(true);
-  const srcBone = nodeNamed(donor.root, /^Bip001[_ ]Weapon$/i);
-  const dstBone = nodeNamed(model.root, /^Bip001[_ ]Weapon$/i);
+  // 借来的武器挂在目标模型的「武器骨骼」上；有些服装（比如礼服）根本没有 Bip001_Weapon，
+  // 这时退到右手骨骼 → Bip001 根骨骼 → 模型根，保证枪至少出现在手上/身侧，而不是什么都不发生。
+  const srcBone =
+    nodeNamed(donor.root, /^Bip001[_ ]Weapon$/i) || nodeNamed(donor.root, /^Bip001$/i);
+  const dstBone =
+    nodeNamed(model.root, /^Bip001[_ ]Weapon$/i) ||
+    nodeNamed(model.root, /^Bip001[_ ]R[_ ]Hand$/i) ||
+    nodeNamed(model.root, /^Bip001[_ ]Hand/i) ||
+    nodeNamed(model.root, /^Bip001$/i) ||
+    model.root;
   const srcWeapons = meshesNamed(donor.root, /_weapon(_\d+)?$/i);
   if (location.search.includes("partsdebug")) {
     let d = document.getElementById("__partinfo");
@@ -2102,16 +2111,28 @@ async function applyGunSwap(pick) {
   }
   if (!srcBone || !dstBone || !srcWeapons.length) return;
   const inv = new THREE.Matrix4().copy(srcBone.matrixWorld).invert();
-  for (const w of srcWeapons) {
-    w.updateWorldMatrix(true, false);
-    const clone = bakeRigid(w);
-    const local = new THREE.Matrix4().multiplyMatrices(inv, w.matrixWorld);
-    local.decompose(clone.position, clone.quaternion, clone.scale);
-    // bakeRigid 里把 matrixAutoUpdate 关了：position/quaternion/scale 得手动烘进 matrix，否则挂上去等于没变换
-    clone.updateMatrix();
-    dstBone.add(clone);
-    partClones.gun.push(clone);
-    registerPartMesh(clone, w);
+  try {
+    // 换几何而不是挂新物体：目标模型自带的武器网格本来就在正确的位置、跟着正确的手动，
+    // 把它的几何换成捐赠者的几何（同一套骨架、同一套绑定），武器自然就在手里。
+    const host = own.find((m) => m.isMesh && m.geometry) ?? null;
+    const donor0 = srcWeapons[0];
+    if (!host || !donor0) return;
+    const src = donor0.isSkinnedMesh ? donor0 : donor0;
+    src.updateWorldMatrix(true, false);
+    const g = src.geometry.clone();
+    g.deleteAttribute("skinIndex");
+    g.deleteAttribute("skinWeight");
+    host.geometry = g;
+    host.material = src.material ?? host.material;
+    host.visible = true;
+    host.userData.mxPart = src.userData.mxPart ?? host.userData.mxPart;
+    // 目标若有多把自带武器，只留第一把当宿主，其余的藏掉
+    for (const m of own) if (m !== host) m.visible = false;
+    partClones.gun.push(host);
+  } catch (err) {
+    const dl = document.getElementById("__partinfo");
+    if (dl) dl.textContent += "\n挂载失败：" + err.message;
+    console.warn("挂载武器失败", err);
   }
   applyMaterialForClones("gun");
   // 借了别人的枪：把模型自带的武器彻底藏起来（道具/姿态刷新可能又把它放出来）
@@ -3299,7 +3320,9 @@ renderer.setAnimationLoop(() => {
         }
         const pick = partChoice("gun");
         const c = partClones.gun[0];
-        b.textContent = `pick=${pick === "off" ? "off" : pick?.name ?? "空"} applied=${partApplied.gun} clones=${partClones.gun.length} vis=${c ? c.visible : "-"} inScene=${c ? !!c.parent : "-"} model=${!!model}`;
+        let box = "";
+        if (c) { const bb = new THREE.Box3().setFromObject(c); const s = bb.getSize(new THREE.Vector3()); const m = bb.getCenter(new THREE.Vector3()); box = ` box=${s.x.toFixed(2)},${s.y.toFixed(2)},${s.z.toFixed(2)} at=${m.x.toFixed(2)},${m.y.toFixed(2)},${m.z.toFixed(2)}`; }
+        b.textContent = `pick=${pick === "off" ? "off" : pick?.name ?? "空"} clones=${partClones.gun.length} vis=${c ? c.visible : "-"} model=${!!model}` + box;
         document.title = b.textContent;
       }
     } catch (e) {
