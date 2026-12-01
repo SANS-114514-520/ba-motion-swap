@@ -114,6 +114,7 @@ const iconUrl = (m) => (m?.icon != null ? `./icons/${m.icon}.webp` : null);
 // 侧栏按中文名排序（同一学生的不同形态保持清单里的顺序）
 const collator = new Intl.Collator("zh-Hans-CN");
 const sortedModels = [...models].sort((a, b) => collator.compare(zhBase(a), zhBase(b)));
+fillPartOptions();
 // 深链接也能用中文名：中文显示名 → 条目
 const byZhName = new Map();
 for (const m of models) {
@@ -651,11 +652,14 @@ async function download(m, onProgress, signal) {
   // ③ 直连 GitHub + 镜像。
   const bundled = new URL(`./models/${encodeURIComponent(m.file)}`, import.meta.url).href;
   for (const target of [url, bundled]) {
+    trace("try " + target);
     try {
       blob = await attempt(target);
+      trace("ok " + target);
       break;
     } catch (e) {
       if (signal?.aborted) throw e;
+      trace("fail " + target + " · " + (e.message || e.name));
     }
   }
   if (!blob) {
@@ -678,7 +682,8 @@ async function download(m, onProgress, signal) {
     }
     if (!blob) throw lastErr ?? new Error("模型下载失败");
   }
-  await safeCachePut(url, blob);
+  // 写入 Cache Storage 只是为了下次秒开，不能让它挡住这次加载（某些浏览器/隐私模式下 put 会一直挂住）
+  void safeCachePut(url, blob).catch(() => {});
   cached.add(m.name);
   return blob.arrayBuffer();
 }
@@ -1239,6 +1244,8 @@ function applyOptionalProps() {
   const d = driver();
   if (!d) return;
   propsFor(d, model, swap, $("props").value, action?.getClip());
+  // 借了别人的枪械时，模型自带的那把保持隐藏（道具选项不该把它放出来）
+  if (model && partChoice("gun")) for (const o of meshesNamed(model.root, /_weapon(_\d+)?$/i)) o.visible = false;
 }
 // d = the puppet playing the clip, model = the one shown (the same without a swap)
 function propsFor(d, model, swap, mode, clip) {
@@ -1828,6 +1835,7 @@ async function load(modelEntry, motionEntry, wantAnim) {
     $("controls").classList.remove("hidden");
     setupMouthMenu();
     syncHaloOptions();
+    resetPartsForNewModel();
     applyLook();
     setClips(wantAnim);
     syncCafeOptions();
@@ -1909,10 +1917,16 @@ function applyLook() {
   if (swap) hideCollapsedOutlines(swap.donor);
   for (const p of cafeLook().puppets) hideCollapsedOutlines(p);
   applyHalo();
+  applyPartOverrides();
 }
 
 // Halo: the model's own, the motion student's (moved onto the model's head), or none.
-function applyHalo() { haloFor(model, swap, $("halo").value); }
+function applyHalo() {
+  haloFor(model, swap, $("halo").value);
+  // 「光环来源」选了别的学生（或隐藏）时，模型自带的那个一律让位
+  const pick = partChoice("halo");
+  if (pick && model) for (const h of model.haloMeshes ?? []) h.visible = false;
+}
 function haloFor(model, swap, mode) {
   const borrowed = !!(swap && mode === "motion" && model.head);
   for (const h of model.haloMeshes) h.visible = mode === "model" || (mode === "motion" && !borrowed);
@@ -1929,6 +1943,194 @@ function syncHaloOptions() {
   opt.disabled = !swap;
   opt.textContent = swap ? `来自 ${title(swap.donor.entry)}` : "来自动作";
 }
+
+// ---------- 枪械 / 光环互换 ----------
+// 借别的学生的部件挂到自己身上，和「动作来源」无关。
+// 枪械在 GLB 里是绑到 Bip001_Weapon 骨骼上的蒙皮网格：先把顶点按当前姿势烘成静态网格，
+// 再按「源武器骨 → 源武器网格」的相对变换挂到目标学生的 Bip001_Weapon 骨骼上，手臂一动它就跟着动。
+// 光环是挂在 HaloRoot 下的普通网格，克隆后按相对 HaloRoot 的变换挂到目标学生的 HaloRoot 上。
+const PART_SEL = { gun: "gun-src", halo: "halo-src" };
+const partPuppets = new Map();       // file -> Promise<puppet>
+const partClones = { gun: [], halo: [] };
+const partApplied = { gun: "", halo: "" };
+const partToken = { gun: 0, halo: 0 };
+
+function partChoice(key) {
+  const sel = $(PART_SEL[key]);
+  const v = sel?.value ?? "";
+  if (!v) return null;
+  if (v === "off") return "off";
+  return byName.get(v) ?? null;
+}
+
+function fillPartOptions() {
+  // 注意：这个函数在模型清单就绪时就会被调用，早于下面 PART_SEL 的声明，
+  // 所以这里直接用元素 id，不能引用后声明的常量（否则会踩暂时性死区）。
+  for (const [key, id] of [["gun", "gun-src"], ["halo", "halo-src"]]) {
+    const sel = $(id);
+    if (!sel) continue;
+    const keep = sel.value;
+    const head = key === "gun"
+      ? [new Option("模型自带", ""), new Option("隐藏", "off")]
+      : [new Option("跟随上面的光环设置", ""), new Option("隐藏", "off")];
+    sel.replaceChildren(...head, ...sortedModels.map((m) => new Option(title(m), m.name)));
+    sel.value = [...sel.options].some((o) => o.value === keep) ? keep : "";
+  }
+}
+
+async function partPuppet(entry) {
+  let job = partPuppets.get(entry.file);
+  if (!job) {
+    job = parseModel(entry, undefined, null).then((gltf) => makePuppet(gltf, entry));
+    partPuppets.set(entry.file, job);
+  }
+  return job;
+}
+
+function meshesNamed(root, re) {
+  const out = [];
+  root.traverse((o) => { if (o.isMesh && o.geometry && re.test(o.name)) out.push(o); });
+  return out;
+}
+
+function nodeNamed(root, re) {
+  let hit = null;
+  root.traverse((o) => { if (!hit && re.test(o.name)) hit = o; });
+  return hit;
+}
+
+function clearPartClones(key) {
+  for (const c of partClones[key]) {
+    c.removeFromParent();
+    c.geometry?.dispose?.();
+    const i = model?.toonables?.indexOf(c) ?? -1;
+    if (i >= 0) model.toonables.splice(i, 1);
+  }
+  partClones[key].length = 0;
+}
+
+// 蒙皮网格按当前姿势烘成静态网格（武器是刚体，这样最省事也最稳）
+function bakeRigid(mesh) {
+  const geo = mesh.geometry.clone();
+  const pos = geo.attributes.position;
+  if (mesh.isSkinnedMesh && pos) {
+    const v = new THREE.Vector3();
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i);
+      mesh.applyBoneTransform(i, v);
+      pos.setXYZ(i, v.x, v.y, v.z);
+    }
+    pos.needsUpdate = true;
+    geo.deleteAttribute("skinIndex");
+    geo.deleteAttribute("skinWeight");
+    geo.computeVertexNormals();
+  }
+  const out = new THREE.Mesh(geo, mesh.material);
+  out.name = mesh.name;
+  out.matrixAutoUpdate = false;
+  out.frustumCulled = false;
+  out.castShadow = true;
+  return out;
+}
+
+function registerPartMesh(clone, srcMesh) {
+  clone.userData.origMat = srcMesh.userData.origMat ?? srcMesh.material;
+  clone.userData.toonMat = srcMesh.userData.toonMat;
+  clone.userData.mxMat = srcMesh.userData.mxMat;
+  clone.userData.mxPart = srcMesh.userData.mxPart;
+  model.toonables.push(clone);
+}
+
+async function applyGunSwap(pick) {
+  const token = ++partToken.gun;
+  clearPartClones("gun");
+  if (!model) return;
+  const own = meshesNamed(model.root, /_weapon(_\d+)?$/i);
+  if (pick !== "off") { const sel = $("props")?.value; if (sel !== "none") for (const o of own) o.visible = !pick; }
+  else for (const o of own) o.visible = false;
+  if (!pick || pick === "off") return;
+  let donor;
+  try { donor = await partPuppet(pick); } catch (e) { console.warn("借用枪械失败", e); return; }
+  if (token !== partToken.gun || !model) return;
+  donor.root.updateMatrixWorld(true);
+  model.root.updateMatrixWorld(true);
+  const srcBone = nodeNamed(donor.root, /^Bip001[_ ]Weapon$/i);
+  const dstBone = nodeNamed(model.root, /^Bip001[_ ]Weapon$/i);
+  const srcWeapons = meshesNamed(donor.root, /_weapon(_\d+)?$/i);
+  if (!srcBone || !dstBone || !srcWeapons.length) return;
+  const inv = new THREE.Matrix4().copy(srcBone.matrixWorld).invert();
+  for (const w of srcWeapons) {
+    w.updateWorldMatrix(true, false);
+    const clone = bakeRigid(w);
+    const local = new THREE.Matrix4().multiplyMatrices(inv, w.matrixWorld);
+    local.decompose(clone.position, clone.quaternion, clone.scale);
+    dstBone.add(clone);
+    partClones.gun.push(clone);
+    registerPartMesh(clone, w);
+  }
+  applyMaterialForClones("gun");
+}
+
+async function applyHaloSwap(pick) {
+  const token = ++partToken.halo;
+  clearPartClones("halo");
+  if (!model) return;
+  const own = model.haloMeshes ?? [];
+  if (!pick) return;                       // 跟随「光环」下拉框自己的设置
+  for (const h of own) h.visible = false;
+  if (pick === "off") return;
+  let donor;
+  try { donor = await partPuppet(pick); } catch (e) { console.warn("借用光环失败", e); return; }
+  if (token !== partToken.halo || !model) return;
+  donor.root.updateMatrixWorld(true);
+  const srcRoot = nodeNamed(donor.root, /^HaloRoot$/i);
+  const dstRoot = nodeNamed(model.root, /^HaloRoot$/i);
+  if (!srcRoot || !dstRoot) return;
+  const inv = new THREE.Matrix4().copy(srcRoot.matrixWorld).invert();
+  for (const m of donor.haloMeshes ?? []) {
+    if (!m.geometry) continue;
+    m.updateWorldMatrix(true, false);
+    const clone = new THREE.Mesh(m.geometry, m.material);
+    clone.name = m.name;
+    clone.matrixAutoUpdate = false;
+    clone.frustumCulled = false;
+    const local = new THREE.Matrix4().multiplyMatrices(inv, m.matrixWorld);
+    local.decompose(clone.position, clone.quaternion, clone.scale);
+    dstRoot.add(clone);
+    partClones.halo.push(clone);
+    registerPartMesh(clone, m);
+  }
+  applyMaterialForClones("halo");
+}
+
+function applyMaterialForClones(key) {
+  const mode = $("shader").value;
+  for (const c of partClones[key]) {
+    c.material = mode === "mx" && c.userData.mxMat ? c.userData.mxMat
+      : mode === "toon" && c.userData.toonMat ? c.userData.toonMat
+      : c.userData.origMat ?? c.material;
+  }
+}
+
+function applyPartOverrides() {
+  if (!model) { trace("parts: 模型还没就绪"); return; }
+  for (const key of ["gun", "halo"]) {
+    const pick = partChoice(key);
+    const sig = `${model.entry?.file ?? ""}|${pick === "off" ? "off" : pick?.file ?? ""}`;
+    trace(`parts ${key} pick=${pick === "off" ? "off" : pick?.file ?? "(空)"} sig=${sig} applied=${partApplied[key]}`);
+    if (partApplied[key] === sig) continue;
+    partApplied[key] = sig;
+    void (key === "gun" ? applyGunSwap(pick) : applyHaloSwap(pick));
+  }
+}
+
+function resetPartsForNewModel() {
+  partApplied.gun = "";
+  partApplied.halo = "";
+  partClones.gun.length = 0;
+  partClones.halo.length = 0;
+}
+
 
 // Mouth shapes are separate quads collapsed by a morph weight: 1 = hidden, 0 = shown.
 // "Animated" leaves them to the animation; picking one shows only that shape.
@@ -2163,6 +2365,7 @@ $("anim").addEventListener("change", (e) => playClip(e.target.value));
 $("mouth").addEventListener("change", () => step(0));
 $("loop").addEventListener("change", () => action && playClip(action.getClip().name));
 for (const id of ["shader", "outline", "halo"]) $(id).addEventListener("change", applyLook);
+for (const id of ["gun-src", "halo-src"]) $(id).addEventListener("change", () => { if (id === "halo-src") applyHalo(); applyPartOverrides(); });
 $("shader").addEventListener("change", (e) => {
   try { localStorage.setItem(SHADER_KEY, e.target.value); } catch {}
 });
