@@ -629,6 +629,12 @@ async function download(m, onProgress, signal) {
   };
 
   // 单个地址：失败（断网抖动 / 连接被重置）重试一次；HTTP 错误与「太慢」不重试
+  // 额外校验：镜像有时回 200 但内容是几字节的错误文本，或下载被截断 —— 这两种都当成失败换下一条线路
+  const looksWhole = (b) => {
+    if (!b || b.size < 12) return false;
+    if (m.size && b.size !== m.size) return false;
+    return true;
+  };
   const attempt = async (target, patient = false) => {
     let lastErr = null;
     for (let i = 0; i < 2; i++) {
@@ -636,7 +642,9 @@ async function download(m, onProgress, signal) {
       try {
         const res = await fetchFirstByte(target);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return await readAll(res, patient);
+        const b = await readAll(res, patient);
+        if (!looksWhole(b)) throw new Error(`内容不完整（${b.size} 字节）`);
+        return b;
       } catch (e) {
         if (signal?.aborted) throw e;
         lastErr = e;
@@ -2066,6 +2074,8 @@ async function applyGunSwap(pick) {
     registerPartMesh(clone, w);
   }
   applyMaterialForClones("gun");
+  // 借了别人的枪：把模型自带的武器彻底藏起来（道具/姿态刷新可能又把它放出来）
+  for (const o of own) o.visible = false;
 }
 
 async function applyHaloSwap(pick) {
