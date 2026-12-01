@@ -7,7 +7,7 @@
 //   - MX_C-Halo     : Double-sided unlit luminous tint + dither clip
 //   - MX Outline    : Distance-adaptive vertex-normal extrusion (using vertex color alpha if present) + per-part anime ink tint
 
-import * as THREE from "./vendor/three.module.js";
+import * as THREE from "./vendor/three.module.min.js";
 
 export const MX_DEFAULTS = {
   lightAzimuth: 32,       // degrees around Y

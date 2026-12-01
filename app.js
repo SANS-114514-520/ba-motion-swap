@@ -1,4 +1,4 @@
-import * as THREE from "./vendor/three.module.js";
+import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js?v=2";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js?v=2";
 import {
@@ -2514,7 +2514,12 @@ addEventListener("hashchange", fromHash);
 // furniture and for each student slot, plus mouth-change events. The segments are spliced into one clip per
 // puppet, so the usual play/scrub controls drive everything; furniture and other students follow the model's time.
 const CAFE_PATH = "furniture/cafe_interactions.json";
-const cafeData = await (async () => {
+// 互动数据（cafe_interactions.json 约 1.6 MB）不放在首屏关键路径上：先把列表画出来，
+// 数据到齐后再补「家具 / 胜利 / 共享」标签，并刷新互动下拉。
+let cafeData = null;
+const cafeByFile = new Map();
+const cafeReady = (async () => {
+  cafeData = await (async () => {
   const viaProxy = await fetch(repoUrl(CAFE_PATH)).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   if (viaProxy) return viaProxy;
   // 静态托管没有 /m/ 代理时按「直连 → 镜像」顺序回源 GitHub
@@ -2579,7 +2584,6 @@ for (const g of victoryData) {
   (cafeData ??= { interactions: [] }).interactions.push({ id: g.id, kind: "victory", variant: g.variant ?? null, furnitureId: null, furnitureGlb: null,
     furnitureTracks: [], duration: total, loop: true, multiStudent: true, studentSlots });
 }
-const cafeByFile = new Map();
 for (const it of cafeData?.interactions ?? []) {
   for (const s of it.studentSlots) {
     if (!cafeByFile.has(s.studentGlb)) cafeByFile.set(s.studentGlb, []);
@@ -2594,6 +2598,15 @@ for (const [file, list] of cafeByFile) {
     shared: Math.max(0, ...list.map((it) => it.studentSlots.length).filter((n) => n > 1)), // largest shared group
   });
 }
+})().catch((e) => console.warn("互动数据加载失败，家具/胜利标签暂缺", e));
+void cafeReady.then(() => {
+  try {
+    syncCafeOptions();
+    renderList();
+  } catch (e) {
+    console.warn("互动数据就绪后刷新失败", e);
+  }
+});
 const assetUrl = repoUrl;
 async function fetchAsset(path, signal) {
   const url = assetUrl(path);
@@ -2896,6 +2909,8 @@ function clearCafe() {
 }
 async function loadCafe(id, picks = new Map()) {
   const token = ++cafeToken;
+  // 互动数据是延后加载的：深链接进来时先等它到齐
+  await cafeReady.catch(() => {});
   const it = cafeData?.interactions.find((x) => x.id === id);
   if (!it || !model) {
     if (clearCafe() && model) setClips();

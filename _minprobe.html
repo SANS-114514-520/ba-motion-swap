@@ -1,0 +1,32 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>min probe</title>
+<style>body{background:#111;color:#0f0;font:14px/1.6 monospace;padding:12px;white-space:pre-wrap}</style></head>
+<body><pre id="out">loading…</pre>
+<script type="module">
+  const out = document.getElementById("out");
+  const log = (s) => { out.textContent += "\n" + s; };
+  out.textContent = "start";
+  try {
+    const raw = await fetch("./vendor/three.module.min.js");
+    log("裸 fetch 状态=" + raw.status + " len=" + (await raw.clone().text()).length);
+  } catch (e) {
+    log("裸 fetch 失败：" + e.message);
+  }
+  try {
+    const THREE = await import("./vendor/three.module.min.js");
+    log("导入成功 REVISION=" + THREE.REVISION);
+    log("Scene=" + typeof THREE.Scene + " WebGLRenderer=" + typeof THREE.WebGLRenderer);
+    const gl = await import("./vendor/addons/loaders/GLTFLoader.js");
+    log("GLTFLoader=" + typeof gl.GLTFLoader);
+    const oc = await import("./vendor/addons/controls/OrbitControls.js");
+    log("OrbitControls=" + typeof oc.OrbitControls);
+    const c = document.createElement("canvas");
+    const r = new THREE.WebGLRenderer({ canvas: c, antialias: false });
+    log("渲染器创建成功 " + r.getContext().getParameter(r.getContext().VERSION));
+    const s = new THREE.Scene();
+    log("Scene 实例=" + (s instanceof THREE.Scene));
+  } catch (e) {
+    log("失败：" + e.message);
+  }
+</script>
+</body></html>
