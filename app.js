@@ -652,14 +652,11 @@ async function download(m, onProgress, signal) {
   // ③ 直连 GitHub + 镜像。
   const bundled = new URL(`./models/${encodeURIComponent(m.file)}`, import.meta.url).href;
   for (const target of [url, bundled]) {
-    trace("try " + target);
     try {
       blob = await attempt(target);
-      trace("ok " + target);
       break;
     } catch (e) {
       if (signal?.aborted) throw e;
-      trace("fail " + target + " · " + (e.message || e.name));
     }
   }
   if (!blob) {
@@ -2113,11 +2110,10 @@ function applyMaterialForClones(key) {
 }
 
 function applyPartOverrides() {
-  if (!model) { trace("parts: 模型还没就绪"); return; }
+  if (!model) return;
   for (const key of ["gun", "halo"]) {
     const pick = partChoice(key);
     const sig = `${model.entry?.file ?? ""}|${pick === "off" ? "off" : pick?.file ?? ""}`;
-    trace(`parts ${key} pick=${pick === "off" ? "off" : pick?.file ?? "(空)"} sig=${sig} applied=${partApplied[key]}`);
     if (partApplied[key] === sig) continue;
     partApplied[key] = sig;
     void (key === "gun" ? applyGunSwap(pick) : applyHaloSwap(pick));
