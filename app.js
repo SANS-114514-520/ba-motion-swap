@@ -1,7 +1,7 @@
 import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
-import { zhClip } from "./labels-zh.js?v=mx65zkts";
+import { zhClip } from "./labels-zh.js?v=mx66a4kf";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -89,8 +89,8 @@ const mirrorList = (path) => {
     `https://ghproxy.net/${raw}`,
   ];
 };
-const namesZh = await fetch("./names-zh.json?v=mx65zkts").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
-const furnitureZh = await fetch("./furniture-zh.json?v=mx65zkts").then((r) => r.json()).catch(() => ({}));
+const namesZh = await fetch("./names-zh.json?v=mx66a4kf").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
+const furnitureZh = await fetch("./furniture-zh.json?v=mx66a4kf").then((r) => r.json()).catch(() => ({}));
 const ZH_BASE = namesZh.bases || {};
 const ZH_VARIANT = namesZh.variants || {};
 const zhBase = (m) => ZH_BASE[m?.base] ?? m?.base ?? "";
