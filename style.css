@@ -428,3 +428,13 @@ kbd {
 
 /* ---------- 首次加载占位 ---------- */
 .loading-row { padding: 14px 12px; color: var(--muted); font-size: 12.5px; list-style: none; }
+
+/* ---------- 实验区（密码门） ---------- */
+#lab-dialog { width: min(380px, 92vw); }
+.lab-form { display: grid; gap: 10px; }
+.lab-form h2 { margin: 0; font-size: 15px; }
+.lab-form .row { display: flex; gap: 8px; align-items: center; }
+.lab-only { display: none !important; }
+body.lab .lab-only { display: inline-flex !important; }
+#lab-msg:empty { display: none; }
+#lab-msg { color: var(--warn, #ffb4a2); font-size: 12px; margin: 0; }

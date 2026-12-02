@@ -1,7 +1,7 @@
 import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
-import { zhClip } from "./labels-zh.js?v=mx66a4kf";
+import { zhClip } from "./labels-zh.js?v=mx66mpol";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -89,8 +89,8 @@ const mirrorList = (path) => {
     `https://ghproxy.net/${raw}`,
   ];
 };
-const namesZh = await fetch("./names-zh.json?v=mx66a4kf").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
-const furnitureZh = await fetch("./furniture-zh.json?v=mx66a4kf").then((r) => r.json()).catch(() => ({}));
+const namesZh = await fetch("./names-zh.json?v=mx66mpol").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
+const furnitureZh = await fetch("./furniture-zh.json?v=mx66mpol").then((r) => r.json()).catch(() => ({}));
 const ZH_BASE = namesZh.bases || {};
 const ZH_VARIANT = namesZh.variants || {};
 const zhBase = (m) => ZH_BASE[m?.base] ?? m?.base ?? "";
@@ -2037,8 +2037,113 @@ function applyLook() {
   applyHalo();
 }
 
+// ---------- 实验区：借用别的学生的光环 ----------
+const LAB_PASS = "114514";
+const LAB_KEY = "ba-lab-unlocked";
+function setLab(on) {
+  document.body.classList.toggle("lab", !!on);
+  $("lab-dialog")?.close();
+  try { if (on) localStorage.setItem(LAB_KEY, "1"); else localStorage.removeItem(LAB_KEY); } catch {}
+  if (on && model) fillHaloDonors();
+}
+// 换父节点但保持世界变换不变（否则遇到父级带缩放的骨骼，光环会被放大成巨型圆环）
+function reparentKeepWorld(obj, newParent) {
+  if (obj.parent === newParent) return;
+  obj.updateWorldMatrix(true, false);
+  const world = obj.matrixWorld.clone();
+  newParent.updateWorldMatrix(true, false);
+  newParent.add(obj);
+  new THREE.Matrix4().copy(newParent.matrixWorld).invert().multiply(world)
+    .decompose(obj.position, obj.quaternion, obj.scale);
+  obj.updateMatrix();
+}
+function nodeNamed(root, re) {
+  let hit = null;
+  root.traverse((o) => { if (!hit && re.test(o.name)) hit = o; });
+  return hit;
+}
+function fillHaloDonors() {
+  const sel = $("halo-src");
+  if (!sel) return;
+  const keep = sel.value;
+  sel.replaceChildren(
+    new Option("跟随上面的光环设置", ""),
+    new Option("隐藏光环", "off"),
+    ...[...models].sort((a, b) => title(a).localeCompare(title(b), "zh-Hans-CN")).map((m) => new Option(title(m), m.name)),
+  );
+  sel.value = [...sel.options].some((o) => o.value === keep) ? keep : "";
+}
+const haloDonorPuppets = new Map();
+async function haloDonorPuppet(entry) {
+  let job = haloDonorPuppets.get(entry.file);
+  if (!job) {
+    job = (async () => {
+      const gltf = await parseModel(entry);
+      return { root: gltf.scene ?? gltf.scenes?.[0] ?? gltf };
+    })().catch((e) => { haloDonorPuppets.delete(entry.file); throw e; });
+    haloDonorPuppets.set(entry.file, job);
+  }
+  return job;
+}
+let haloDonorClones = [], haloDonorToken = 0;
+function clearHaloDonorClones() {
+  for (const c of haloDonorClones) c.parent?.remove(c);
+  haloDonorClones = [];
+}
+async function applyHaloDonor() {
+  const sel = $("halo-src");
+  const pick = sel?.value ?? "";
+  const token = ++haloDonorToken;
+  clearHaloDonorClones();
+  if (!model) return;
+  // 「隐藏」交给下面的 haloFor("off") 统一处理
+  if (!pick || pick === "off") return;
+  const entry = byName.get(pick);
+  if (!entry) return;
+  for (const h of model.haloMeshes) h.visible = false;
+  const donor = await haloDonorPuppet(entry).catch((e) => { console.warn("借用光环失败", e); return null; });
+  if (!donor || token !== haloDonorToken || !model) return;
+  donor.root.updateMatrixWorld(true);
+  const srcHead = nodeNamed(donor.root, /head/i) ?? donor.root;
+  const meshes = [];
+  donor.root.traverse((o) => { if (o.isMesh && /halo/i.test(o.name)) meshes.push(o); });
+  if (!meshes.length || !model.head) return;
+  const inv = new THREE.Matrix4().copy(srcHead.matrixWorld).invert();
+  for (const m of meshes) {
+    m.updateWorldMatrix(true, false);
+    const clone = new THREE.Mesh(m.geometry, m.material);
+    clone.name = m.name;
+    clone.frustumCulled = false;
+    new THREE.Matrix4().multiplyMatrices(inv, m.matrixWorld)
+      .decompose(clone.position, clone.quaternion, clone.scale);
+    clone.matrixAutoUpdate = true;
+    model.head.add(clone);
+    haloDonorClones.push(clone);
+  }
+}
+function wireLab() {
+  try { fillHaloDonors(); } catch (e) { console.warn("光环来源清单初始化失败", e); }
+  const btn = $("lab-btn"), dlg = $("lab-dialog"), form = $("lab-form"), pass = $("lab-pass"), msg = $("lab-msg");
+  if (!btn || !dlg || !form) return;
+  btn.addEventListener("click", () => { msg.textContent = ""; pass.value = ""; dlg.showModal(); pass.focus(); });
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (pass.value.trim() === LAB_PASS) { msg.textContent = ""; setLab(true); }
+    else { msg.textContent = "密码不对，再试试。"; pass.select(); }
+  });
+  $("lab-lock")?.addEventListener("click", () => setLab(false));
+  $("halo-src")?.addEventListener("change", () => { applyHaloDonor(); applyHalo(); });
+  try { if (localStorage.getItem(LAB_KEY) === "1") document.body.classList.add("lab"); } catch {}
+}
+
+wireLab();
+
 // Halo: the model's own, the motion student's (moved onto the model's head), or none.
-function applyHalo() { haloFor(model, swap, $("halo").value); }
+function applyHalo() {
+  const sel = $("halo-src");
+  if (sel && sel.value && sel.value !== "off") { applyHaloDonor(); return; }
+  haloFor(model, swap, $("halo").value);
+}
 function haloFor(model, swap, mode) {
   const borrowed = !!(swap && mode === "motion" && model.head);
   for (const h of model.haloMeshes) h.visible = mode === "model" || (mode === "motion" && !borrowed);

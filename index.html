@@ -233,6 +233,13 @@
           <button id="bg-reset" class="icon-btn small-icon" title="重置背景颜色" aria-label="重置背景颜色">↺</button>
         </span>
         <label class="check" title="切换学生时保持当前镜头"><input type="checkbox" id="keep-cam" checked> 保持镜头</label>
+        <label class="field inline lab-only" title="把别的学生头上的光环换过来（实验功能）">光环
+            <select id="halo-src" autocomplete="off">
+              <option value="">跟随上面的光环设置</option>
+              <option value="off">隐藏光环</option>
+            </select>
+          </label>
+          <button id="lab-btn" class="btn subtle small" title="实验区：输入密码后可试用光环互换">实验区</button>
         <button id="reset-cam" class="btn subtle small" title="重置镜头 (R) · 脸部特写 (F)">重置镜头</button>
         <button id="export-btn" class="btn small" title="导出 (E)">导出…</button>
       </div>
@@ -244,7 +251,21 @@
   </main>
 </div>
 <dialog id="export-dialog" aria-labelledby="export-title"></dialog>
-<dialog id="shortcuts-dialog" aria-labelledby="shortcuts-title">
+  <dialog id="lab-dialog" aria-labelledby="lab-title">
+    <form id="lab-form" method="dialog" class="lab-form" autocomplete="off">
+      <h2 id="lab-title">实验区</h2>
+      <p class="hint">光环互换还在打磨中。输入密码解锁后，面板上会多出「光环」这一项。</p>
+      <label class="field">密码
+        <input id="lab-pass" type="text" inputmode="numeric" autocomplete="off" placeholder="请输入密码">
+      </label>
+      <p id="lab-msg" class="hint" role="status"></p>
+      <div class="row" style="justify-content:flex-end">
+        <button type="button" id="lab-lock" class="btn subtle small">重新锁上</button>
+        <button type="submit" class="btn small">解锁</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="shortcuts-dialog" aria-labelledby="shortcuts-title">
   <div class="shortcuts-body">
     <header class="export-head">
       <h2 id="shortcuts-title">键盘快捷键</h2>
@@ -270,6 +291,6 @@
     </dl>
   </div>
 </dialog>
-<script type="module" src="./app.js?v=mx66a4kf"></script>
+<script type="module" src="./app.js?v=mx66mpol"></script>
 </body>
 </html>
