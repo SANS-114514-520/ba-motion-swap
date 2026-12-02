@@ -1,7 +1,7 @@
 import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
-import { zhClip } from "./labels-zh.js?v=mx68g9ds";
+import { zhClip } from "./labels-zh.js?v=mx68wdbw";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -97,8 +97,8 @@ const mirrorList = (path) => {
     `https://ghproxy.net/${raw}`,
   ];
 };
-const namesZh = await fetch("./names-zh.json?v=mx68g9ds").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
-const furnitureZh = await fetch("./furniture-zh.json?v=mx68g9ds").then((r) => r.json()).catch(() => ({}));
+const namesZh = await fetch("./names-zh.json?v=mx68wdbw").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
+const furnitureZh = await fetch("./furniture-zh.json?v=mx68wdbw").then((r) => r.json()).catch(() => ({}));
 const ZH_BASE = namesZh.bases || {};
 const ZH_VARIANT = namesZh.variants || {};
 const zhBase = (m) => ZH_BASE[m?.base] ?? m?.base ?? "";
@@ -519,10 +519,13 @@ async function parallelFetch({ urls, total, onProgress, signal }) {
   const count = Math.ceil(total / PAR_CHUNK);
   let next = 0;
   let got = 0;
+  // 看门狗用：最后一次收到字节的时间，以及「整体卡住」标记。
+  let lastGot = performance.now();
+  let stalled = false;
 
   const worker = async (offset) => {
     for (;;) {
-      if (signal?.aborted) throw new DOMException("已取消", "AbortError");
+      if (signal?.aborted || stalled) throw new DOMException("已取消", "AbortError");
       const i = next++;
       if (i >= count) return;
       const start = i * PAR_CHUNK;
@@ -538,20 +541,32 @@ async function parallelFetch({ urls, total, onProgress, signal }) {
           let guard = 0;
           while (off <= end) {
             if (guard++ > 4) throw new Error("分片反复截断");
-            const res = await fetch(target, {
-              headers: { range: `bytes=${off}-${end}` },
-              signal,
-              priority: "high",
-            });
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            const reader = res.body.getReader();
-            for (;;) {
-              const { done: finished, value } = await reader.read();
-              if (finished) break;
-              buf.set(value, off);
-              off += value.length;
-              got += value.length;
-              onProgress?.(got, total);
+            // 单个分片也给一个超时：线路卡住时不能让整个下载永远停在这里，
+            // 超时就按已收到位置续传，超几次之后换下一条线路。
+            const chunkCtl = new AbortController();
+            const onOuterAbort = () => chunkCtl.abort();
+            signal?.addEventListener("abort", onOuterAbort, { once: true });
+            const chunkTimer = setTimeout(() => chunkCtl.abort(), 15000);
+            try {
+              const res = await fetch(target, {
+                headers: { range: `bytes=${off}-${end}` },
+                signal: chunkCtl.signal,
+                priority: "high",
+              });
+              if (!res.ok) throw new Error(`HTTP ${res.status}`);
+              const reader = res.body.getReader();
+              for (;;) {
+                const { done: finished, value } = await reader.read();
+                if (finished) break;
+                buf.set(value, off);
+                off += value.length;
+                got += value.length;
+                lastGot = performance.now();
+                onProgress?.(got, total);
+              }
+            } finally {
+              clearTimeout(chunkTimer);
+              signal?.removeEventListener("abort", onOuterAbort);
             }
             if (off <= end) await new Promise((r) => setTimeout(r, 250));
           }
@@ -566,7 +581,19 @@ async function parallelFetch({ urls, total, onProgress, signal }) {
     }
   };
 
-  await Promise.all(Array.from({ length: Math.min(PAR_WORKERS, count) }, (_, k) => worker(k)));
+  // 整体看门狗：连续 20 秒没有任何新字节就主动放弃，让 download() 落到单流兜底，
+  // 而不是让用户对着不动的进度条干等。
+  const watchdog = setInterval(() => {
+    if (performance.now() - lastGot > 20000) {
+      clearInterval(watchdog);
+      stalled = true;
+    }
+  }, 2000);
+  try {
+    await Promise.all(Array.from({ length: Math.min(PAR_WORKERS, count) }, (_, k) => worker(k)));
+  } finally {
+    clearInterval(watchdog);
+  }
   return new Blob([buf], { type: "model/gltf-binary" });
 }
 
@@ -623,7 +650,7 @@ async function download(m, onProgress, signal) {
   const attempt = async (target, patient = false) => {
     let lastErr = null;
     for (let i = 0; i < 2; i++) {
-      if (signal?.aborted) throw new DOMException("已取消", "AbortError");
+      if (signal?.aborted || stalled) throw new DOMException("已取消", "AbortError");
       try {
         const res = await fetchFirstByte(target);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -677,7 +704,7 @@ async function download(m, onProgress, signal) {
     }
     let lastErr = null;
     for (let i = 0; !blob && i < targets.length; i++) {
-      if (signal?.aborted) throw new DOMException("已取消", "AbortError");
+      if (signal?.aborted || stalled) throw new DOMException("已取消", "AbortError");
       try {
         blob = await attempt(targets[i], i === targets.length - 1);
         break;
