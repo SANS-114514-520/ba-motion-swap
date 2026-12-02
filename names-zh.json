@@ -167,7 +167,14 @@
     "Genryumon Mob (AR)": "玄龙门成员（AR）",
     "Genryumon Mob (HG)": "玄龙门成员（HG）",
     "Genryumon Mob (MG)": "玄龙门成员（MG）",
-    "Rio's Bot": "莉音的机器人"
+    "Rio's Bot": "莉音的机器人",
+    "Asuka": "飞鸟",
+    "Genbu Store Mob": "玄武商店成员",
+    "Genryumon Mob": "玄龙门成员",
+    "Kai": "凯",
+    "Masked Kyogeki": "假面狂击",
+    "Ohr": "奥尔",
+    "Suou": "素羽"
   },
   "variants": {
     "Band": "乐队",
@@ -215,6 +222,10 @@
     "Terror": "恐怖",
     "Abi-Eshuh": "阿比舒",
     "Hovercraft": "气垫船",
-    "Field": "战场"
+    "Field": "战场",
+    "AR": "步枪",
+    "HG": "手枪",
+    "MG": "机枪",
+    "SG": "霰弹枪"
   }
 }
