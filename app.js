@@ -1,7 +1,7 @@
 import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
-import { zhClip } from "./labels-zh.js?v=mx674v31";
+import { zhClip } from "./labels-zh.js?v=mx67ujk0";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -97,14 +97,19 @@ const mirrorList = (path) => {
     `https://ghproxy.net/${raw}`,
   ];
 };
-const namesZh = await fetch("./names-zh.json?v=mx674v31").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
-const furnitureZh = await fetch("./furniture-zh.json?v=mx674v31").then((r) => r.json()).catch(() => ({}));
+const namesZh = await fetch("./names-zh.json?v=mx67ujk0").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
+const furnitureZh = await fetch("./furniture-zh.json?v=mx67ujk0").then((r) => r.json()).catch(() => ({}));
 const ZH_BASE = namesZh.bases || {};
 const ZH_VARIANT = namesZh.variants || {};
 const zhBase = (m) => ZH_BASE[m?.base] ?? m?.base ?? "";
 const zhVariant = (v) => (v ? ZH_VARIANT[v] ?? v : "默认");
 const title = (m) => (m?.display ? m.display : (m?.variant ? `${zhBase(m)}（${zhVariant(m.variant)}）` : zhBase(m)));
-const iconUrl = (m) => (m?.icon != null ? `./icons/${m.icon}.webp` : null);
+// 国内优先走 jsDelivr 的国内镜像（GitHub Pages 在国内常常很慢）
+const SELF_CDN = "https://cdn.jsdmirror.com/gh/SANS-114514-520/ba-motion-swap@main";
+const SELF_BUNDLED = ["Arisu.glb", "Shiroko.glb", "Hoshino.glb", "Aru.glb", "Yuuka.glb", "Mika.glb", "Hina.glb", "Asuna.glb", "Azusa.glb", "Koharu.glb"];
+const iconUrl = (m) =>
+  m?.icon != null ? `${SELF_CDN}/icons/${m.icon}.webp` : null;
+const iconFallbackUrl = (m) => (m?.icon != null ? `./icons/${m.icon}.webp` : null);
 
 const cached = new Set(); // model names fully downloaded
 
@@ -241,6 +246,8 @@ function renderList() {
     if (iconUrl(m)) {
       thumb = document.createElement("img");
       thumb.src = iconUrl(m);
+    // CDN 挂了或者那边也慢，退回本站同源图标
+    thumb.addEventListener("error", () => { const fb = iconFallbackUrl(m); if (fb && thumb.src !== fb) thumb.src = fb; }, { once: true });
       thumb.alt = "";
       thumb.loading = "lazy";
       thumb.decoding = "async";
@@ -637,7 +644,15 @@ async function download(m, onProgress, signal) {
   // ① 本机 /m/ 代理；② 同源自带的 models/（常用学生随站点一起发布，任何网络都能拿）；
   // ③ 直连 GitHub + 镜像（先多连接分段，不行再退回单流）。
   const bundled = new URL(`./models/${encodeURIComponent(m.file)}`, import.meta.url).href;
-  for (const target of [localUrl(m.file), bundled]) {
+  // 只有站点里真正内置的那 10 个走 CDN，别的直接跳过（避免每条都吃一次 404）
+  const cdnModel = `${SELF_CDN}/models/${encodeURIComponent(m.file)}`;
+  const onLocalHost = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+  const targets0 = SELF_BUNDLED.includes(m.file)
+    ? onLocalHost
+      ? [localUrl(m.file), bundled, cdnModel]
+      : [cdnModel, localUrl(m.file), bundled]
+    : [localUrl(m.file), bundled];
+  for (const target of targets0) {
     try {
       blob = await attempt(target);
       break;
