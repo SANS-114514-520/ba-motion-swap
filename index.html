@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>蔚蓝档案 模型查看器</title>
-<meta name="description" content="在浏览器中浏览蔚蓝档案学生的模型与动作。">
+<title>蔚蓝档案动作互换 · Blue Archive Motion Swap</title>
+<meta name="description" content="蔚蓝档案动作互换（Blue Archive Motion Swap）：在浏览器里浏览蔚蓝档案的学生模型、动作与家具互动。">
 <script>try { const t = localStorage.getItem("ba-viewer-theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch {}</script>
 <link rel="stylesheet" href="./style.css">
 <link rel="modulepreload" href="./vendor/three.module.min.js" crossorigin>
@@ -13,7 +13,7 @@
 <div id="app">
   <aside id="sidebar">
     <header class="side-head">
-      <h1>模型查看器</h1>
+      <h1 class="brand"><span class="brand-name">蔚蓝档案动作互换</span><span class="brand-sub">Blue Archive Motion Swap</span></h1>
       <span class="head-btns">
         <button id="theme-toggle" class="icon-btn head-btn" title="主题：跟随系统 (T)" aria-label="切换主题">◐</button>
         <button id="shortcuts-btn" class="icon-btn head-btn" title="键盘快捷键 (?)" aria-label="键盘快捷键">?</button>
@@ -68,7 +68,10 @@
     <ul id="list" role="listbox" aria-label="学生"></ul>
     <footer class="side-foot">
       <div id="storage">—</div>
-      <button id="clear-all" class="btn subtle">清除已下载</button>
+      <div class="foot-actions">
+        <button id="prefetch" class="btn subtle" title="把常用学生的默认模型提前下载到本机">预下载常用</button>
+        <button id="clear-all" class="btn subtle">清除已下载</button>
+      </div>
     </footer>
   </aside>
 

@@ -412,3 +412,12 @@ kbd {
   font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--text);
   background: color-mix(in srgb, var(--panel) 85%, transparent); border: 1px solid var(--line); border-radius: 8px;
 }
+
+/* ---------- 站名 ---------- */
+.brand { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.brand-name { font-size: 15px; font-weight: 700; line-height: 1.15; white-space: nowrap; }
+.brand-sub { font-size: 9.5px; color: var(--muted); letter-spacing: .05em; white-space: nowrap; }
+
+/* ---------- 侧栏底部按钮组 ---------- */
+.foot-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.foot-actions .btn { padding: 6px 10px; font-size: 12px; }

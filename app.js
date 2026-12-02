@@ -73,6 +73,21 @@ const byName = new Map(models.map((m) => [m.name, m]));
 const repoUrl = (path) =>
   `https://raw.githubusercontent.com/${manifest.repo}/${manifest.commit}/${path.split("/").map(encodeURIComponent).join("/")}`;
 const modelUrl = (m) => repoUrl(m.file);
+// 同一份文件的几种拿法：本机 /m/（有代理服务时最快）、直连 raw、jsDelivr、两个公共反代。
+// 实测单连接 raw ≈ 60 KB/s、jsDelivr ≈ 48 KB/s、公共反代只有 3–11 KB/s，所以反代排最后。
+const localUrl = (path) =>
+  new URL(`./m/${path.split("/").map(encodeURIComponent).join("/")}`, import.meta.url).href;
+const mirrorList = (path) => {
+  const enc = path.split("/").map(encodeURIComponent).join("/");
+  const raw = repoUrl(path);
+  return [
+    localUrl(path),
+    raw,
+    `https://cdn.jsdelivr.net/gh/${manifest.repo}@${manifest.commit}/${enc}`,
+    `https://gh-proxy.com/${raw}`,
+    `https://ghproxy.net/${raw}`,
+  ];
+};
 const namesZh = await fetch("./names-zh.json").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
 const ZH_BASE = namesZh.bases || {};
 const ZH_VARIANT = namesZh.variants || {};
@@ -442,26 +457,201 @@ resize();
 
 // ---------- downloading ----------
 let abortCtl = null;
+const PAR_CHUNK = 64 * 1024;
+const PAR_WORKERS = 16;
+// 每条候选线路最多同时用几条连接：单站连接太多反而容易被掐，两个站加起来 ≈ 16 条。
+const HOST_CONN = 8;
+
+async function probeRange(url, signal) {
+  const ctl = new AbortController();
+  const onAbort = () => ctl.abort();
+  signal?.addEventListener("abort", onAbort, { once: true });
+  const timer = setTimeout(() => ctl.abort(), 8000);
+  const t0 = performance.now();
+  try {
+    // 跨域时 content-range / accept-ranges 读不到（不在 CORS 暴露头里），
+    // 只能靠状态码 206 判断这条线路支不支持分段，文件大小从 models.json 拿。
+    const res = await fetch(url, { headers: { range: "bytes=0-0" }, signal: ctl.signal });
+    const ms = performance.now() - t0;
+    const ranged = res.status === 206;
+    try { res.body?.cancel?.(); } catch {}
+    return ranged ? { url, ms } : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+async function parallelFetch({ urls, total, onProgress, signal }) {
+  if (!total || total < 512 * 1024) return null;
+  const probes = (await Promise.all(urls.map((u) => probeRange(u, signal)))).filter(Boolean);
+  if (!probes.length) return null;
+  // 按探测耗时排，最快的两个站点一起用（单站限速，双站能把总带宽叠起来）。
+  probes.sort((a, b) => a.ms - b.ms);
+  const fast = probes.slice(0, 2);
+  const hostOf = (i) => fast[i % fast.length] ?? fast[0];
+  const mirrors = probes.map((p) => p.url);
+
+  const buf = new Uint8Array(total);
+  const count = Math.ceil(total / PAR_CHUNK);
+  let next = 0;
+  let got = 0;
+
+  const worker = async (offset) => {
+    for (;;) {
+      if (signal?.aborted) throw new DOMException("已取消", "AbortError");
+      const i = next++;
+      if (i >= count) return;
+      const start = i * PAR_CHUNK;
+      const end = Math.min(total - 1, start + PAR_CHUNK - 1);
+      let ok = false;
+      let lastErr = null;
+      let off = start;
+      const first = hostOf(i + offset).url;
+      for (let a = 0; a < mirrors.length * 3 && !ok; a++) {
+        const target = a === 0 ? first : mirrors[(offset + a) % mirrors.length];
+        try {
+          // GitHub 偶尔会把一个分片提前截断，所以从已收到的位置续传，只补剩下的部分。
+          let guard = 0;
+          while (off <= end) {
+            if (guard++ > 4) throw new Error("分片反复截断");
+            const res = await fetch(target, {
+              headers: { range: `bytes=${off}-${end}` },
+              signal,
+              priority: "high",
+            });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const reader = res.body.getReader();
+            for (;;) {
+              const { done: finished, value } = await reader.read();
+              if (finished) break;
+              buf.set(value, off);
+              off += value.length;
+              got += value.length;
+              onProgress?.(got, total);
+            }
+            if (off <= end) await new Promise((r) => setTimeout(r, 250));
+          }
+          ok = true;
+        } catch (e) {
+          if (signal?.aborted) throw e;
+          lastErr = e;
+          await new Promise((r) => setTimeout(r, 300));
+        }
+      }
+      if (!ok) throw lastErr ?? new Error("分段下载失败");
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(PAR_WORKERS, count) }, (_, k) => worker(k)));
+  return new Blob([buf], { type: "model/gltf-binary" });
+}
+
 async function download(m, onProgress, signal) {
-  const url = modelUrl(m);
-  const hit = await cacheGet(url);
+  const key = modelUrl(m);
+  const hit = await cacheGet(key);
   if (hit) return hit.arrayBuffer();
   requestPersist();
-  const res = await fetch(url, { signal });
-  if (!res.ok) throw new Error(`GitHub returned HTTP ${res.status}`);
-  const total = Number(res.headers.get("content-length")) || m.size;
-  const reader = res.body.getReader();
-  const chunks = [];
-  let got = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    got += value.length;
-    onProgress?.(got, total);
+
+  // 把整条响应读完；4 秒才拿到不到 120KB 就判定这条线路太慢，换下一个镜像
+  // （最后一个候选加 patient：再慢也读完，免得全都不达标时报错）
+  const readAll = async (res, patient) => {
+    const total = Number(res.headers.get("content-length")) || m.size;
+    const reader = res.body.getReader();
+    const chunks = [];
+    let got = 0;
+    const started = performance.now();
+    for (;;) {
+      const { done: finished, value } = await reader.read();
+      if (finished) break;
+      chunks.push(value);
+      got += value.length;
+      onProgress?.(got, total);
+      const secs = (performance.now() - started) / 1000;
+      if (!patient && secs > 4 && got < 120 * 1024 && total > 400 * 1024) {
+        try { await reader.cancel(); } catch {}
+        const slow = new Error("线路太慢，换镜像");
+        slow.slow = true;
+        throw slow;
+      }
+    }
+    return new Blob(chunks, { type: "model/gltf-binary" });
+  };
+
+  // 12 秒还没收到响应头就算这条线路不通，换下一个（首字节之后的传输不再计时）
+  const fetchFirstByte = (target, ms = 12000) => {
+    const ctl = new AbortController();
+    const onAbort = () => ctl.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const timer = setTimeout(() => ctl.abort(), ms);
+    return fetch(target, { signal: ctl.signal, priority: "high" }).finally(() => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    });
+  };
+
+  // 单个地址：失败（断网抖动 / 连接被重置）重试一次；HTTP 错误与「太慢」不重试。
+  // 额外校验：镜像有时回 200 但内容是几字节的错误文本，或下载被截断 —— 这两种都当成失败换线路。
+  const looksWhole = (b) => {
+    if (!b || b.size < 12) return false;
+    if (m.size && b.size !== m.size) return false;
+    return true;
+  };
+  const attempt = async (target, patient = false) => {
+    let lastErr = null;
+    for (let i = 0; i < 2; i++) {
+      if (signal?.aborted) throw new DOMException("已取消", "AbortError");
+      try {
+        const res = await fetchFirstByte(target);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const b = await readAll(res, patient);
+        if (!looksWhole(b)) throw new Error(`内容不完整（${b.size} 字节）`);
+        return b;
+      } catch (e) {
+        if (signal?.aborted) throw e;
+        lastErr = e;
+        if (e.slow || e.message.startsWith("HTTP ") || e.name === "AbortError") break;
+        await new Promise((r) => setTimeout(r, 600));
+      }
+    }
+    throw lastErr;
+  };
+
+  let blob = null;
+  // ① 本机 /m/ 代理；② 同源自带的 models/（常用学生随站点一起发布，任何网络都能拿）；
+  // ③ 直连 GitHub + 镜像（先多连接分段，不行再退回单流）。
+  const bundled = new URL(`./models/${encodeURIComponent(m.file)}`, import.meta.url).href;
+  for (const target of [localUrl(m.file), bundled]) {
+    try {
+      blob = await attempt(target);
+      break;
+    } catch (e) {
+      if (signal?.aborted) throw e;
+    }
   }
-  const blob = new Blob(chunks, { type: "model/gltf-binary" });
-  await cachePut(url, blob);
+  if (!blob) {
+    const targets = mirrorList(m.file).filter((u) => u !== localUrl(m.file));
+    try {
+      blob = await parallelFetch({ urls: targets, total: m.size, onProgress, signal });
+    } catch (e) {
+      if (signal?.aborted) throw e;
+    }
+    let lastErr = null;
+    for (let i = 0; !blob && i < targets.length; i++) {
+      if (signal?.aborted) throw new DOMException("已取消", "AbortError");
+      try {
+        blob = await attempt(targets[i], i === targets.length - 1);
+        break;
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    if (!blob) throw lastErr ?? new Error("模型下载失败");
+  }
+  // 写入 Cache Storage 只是为了下次秒开，不能让它挡住这次加载（某些浏览器/隐私模式下 put 会一直挂住）
+  void cachePut(key, blob);
   cached.add(m.name);
   return blob.arrayBuffer();
 }
@@ -2594,7 +2784,15 @@ addEventListener("hashchange", fromHash);
 // furniture/cafe_interactions.json describes each interaction as a looping timeline: clip segments for the
 // furniture and for each student slot, plus mouth-change events. The segments are spliced into one clip per
 // puppet, so the usual play/scrub controls drive everything; furniture and other students follow the model's time.
-let cafeData = await fetch(repoUrl("furniture/cafe_interactions.json")).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+let cafeData = await (async () => {
+  try {
+    const buf = await fetchAsset("furniture/cafe_interactions.json");
+    return JSON.parse(new TextDecoder().decode(buf));
+  } catch (e) {
+    console.warn("[cafe] 互动数据加载失败，家具与胜利标签暂缺", e);
+    return null;
+  }
+})();
 const byFile = new Map(models.map((m) => [m.file, m]));
 // in-game furniture names (SchaleDB; fandom wiki for the one SchaleDB lacks), keyed by furniture id
 const furnitureNames = await fetch("./furniture-names.json").then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
@@ -2685,14 +2883,27 @@ for (const [file, list] of cafeByFile) {
 }
 const assetUrl = repoUrl;
 async function fetchAsset(path, signal) {
-  const url = assetUrl(path);
-  const hit = await cacheGet(url);
+  const key = repoUrl(path);
+  const hit = await cacheGet(key);
   if (hit) return hit.arrayBuffer();
-  const res = await fetch(url, { signal });
-  if (!res.ok) throw new Error(`HTTP ${res.status} for ${path}`);
-  const blob = await res.blob();
-  await cachePut(url, blob);
-  return blob.arrayBuffer();
+  const local = localUrl(path);
+  const tries = [local, ...mirrorList(path).filter((u) => u !== local)];
+  let lastErr = null;
+  for (const target of tries) {
+    if (signal?.aborted) throw new DOMException("已取消", "AbortError");
+    try {
+      const res = await fetch(target, { signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      if (blob.size < 12) throw new Error("内容不完整");
+      void cachePut(key, blob);
+      return blob.arrayBuffer();
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      lastErr = e;
+    }
+  }
+  throw lastErr ?? new Error(`HTTP ${path}`);
 }
 // Pieces that play a song (Hina (Dress)'s Grand Piano, Saori (Swimsuit)'s DJ table, the idol stage) have two
 // interactions for the same students: the BgmTrack performance and an idle loop between songs.
@@ -3582,3 +3793,68 @@ fromHash();
 
 
 
+
+// ---------- 预下载常用学生 ----------
+// 常见角色（罗马音 base 名），只取默认形态，命中不到就跳过，不硬凑。
+const POPULAR = ["Arisu", "Shiroko", "Hoshino", "Aru", "Yuuka", "Mika", "Hina", "Asuna", "Azusa", "Koharu"];
+const POPULAR_LIMIT = 10;
+
+function popularList() {
+  const out = [];
+  for (const base of POPULAR) {
+    const list = models.filter((m) => m.base === base);
+    if (!list.length) continue;
+    const pick = list.find((m) => !m.variant) ?? list[0];
+    if (!out.includes(pick)) out.push(pick);
+    if (out.length >= POPULAR_LIMIT) break;
+  }
+  return out;
+}
+
+const prefetchBtn = $("prefetch");
+if (prefetchBtn) {
+  let prefetching = false;
+  prefetchBtn.addEventListener("click", async () => {
+    if (prefetching) return;
+    const label = prefetchBtn.textContent;
+    const list = popularList();
+    if (!list.length) return;
+    prefetching = true;
+    prefetchBtn.disabled = true;
+    try {
+      let urls = new Set();
+      try { urls = new Set(await cachedUrls()); } catch {}
+      const todo = list.filter((m) => !urls.has(modelUrl(m)));
+      if (!todo.length) {
+        prefetchBtn.textContent = "常用学生都已下载";
+        setTimeout(() => { prefetchBtn.textContent = label; }, 4000);
+        return;
+      }
+      let next = 0, done = 0, finished = 0;
+      const total = todo.length;
+      const worker = async () => {
+        for (;;) {
+          const i = next++;
+          if (i >= total) return;
+          const m = todo[i];
+          try {
+            await download(m, null);
+            done++;
+          } catch (e) {
+            console.warn("预下载失败：", m.name, e);
+          }
+          finished++;
+          prefetchBtn.textContent = `预下载中 ${finished}/${total}`;
+        }
+      };
+      // 两条连接够了，别把带宽全占满，老师还要正常看模型。
+      await Promise.all([worker(), worker()]);
+      await refreshCacheState();
+      prefetchBtn.textContent = `已预下载 ${done} 个`;
+      setTimeout(() => { prefetchBtn.textContent = label; }, 5000);
+    } finally {
+      prefetching = false;
+      prefetchBtn.disabled = false;
+    }
+  });
+}
