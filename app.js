@@ -1,7 +1,7 @@
 import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
-import { zhClip } from "./labels-zh.js?v=mx68wdbw";
+import { zhClip } from "./labels-zh.js?v=mx6ah036";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -14,6 +14,8 @@ import {
 } from "./mx-shaders.js";
 
 const CACHE_NAME = "ba-models-v1";
+// 给 index.html 里那段兜底脚本看：模块真的跑起来了（说明内核没被语法卡住）。
+window.__baModuleLoaded = true;
 const $ = (id) => document.getElementById(id);
 const fmtMB = (b) => `${(b / 1048576).toFixed(b < 10485760 ? 1 : 0)} MB`;
 
@@ -97,8 +99,8 @@ const mirrorList = (path) => {
     `https://ghproxy.net/${raw}`,
   ];
 };
-const namesZh = await fetch("./names-zh.json?v=mx68wdbw").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
-const furnitureZh = await fetch("./furniture-zh.json?v=mx68wdbw").then((r) => r.json()).catch(() => ({}));
+const namesZh = await fetch("./names-zh.json?v=mx6ah036").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
+const furnitureZh = await fetch("./furniture-zh.json?v=mx6ah036").then((r) => r.json()).catch(() => ({}));
 const ZH_BASE = namesZh.bases || {};
 const ZH_VARIANT = namesZh.variants || {};
 const zhBase = (m) => ZH_BASE[m?.base] ?? m?.base ?? "";
@@ -851,7 +853,7 @@ function makePuppet(gltf, entry) {
       for (const o of set.values()) o.userData.mouthBody = body;
       if (!main && body && !body.userData.alternate) main = set;
     }
-    main ??= mouthSets.values().next().value;
+    main = main ?? mouthSets.values().next().value;
     p.mouths = main;
     for (const set of mouthSets.values()) if (set !== main) for (const [code, o] of set) p.mouthExtras.push([code, o]);
   } else if (mouthSets.size) p.mouths = mouthSets.values().next().value;
@@ -1061,7 +1063,7 @@ function applyAlternates() {
 // meet in the rest pose but skinning pulls them apart again into shards, so don't draw it at all.
 function updateAlternates() {
   for (const m of model?.alternates ?? []) {
-    const k = m.userData.collapseMorph ??= collapsingMorph(m.geometry);
+    const k = m.userData.collapseMorph ?? (m.userData.collapseMorph = collapsingMorph(m.geometry));
     m.visible = !!m.userData.altDriven && !(k >= 0 && m.morphTargetInfluences?.[k] > 0.999);
   }
 }
@@ -1096,7 +1098,7 @@ function applySwitchParts() {
         if (rest !== undefined) {
           const weight = selected ? 0 : rest;
           m.morphTargetInfluences[0] = weight;
-          hidden ||= Math.abs(weight - 1) < 1e-6;
+          hidden = hidden || Math.abs(weight - 1) < 1e-6;
         }
       }
       m.userData.switchHidden = hidden;
@@ -1415,7 +1417,7 @@ function addOutline(o, src, mxPart) {
   line.userData.isOutline = true;
   // bones this part is skinned to, with their rest scale (see hideCollapsedOutlines)
   line.userData.bones = o.isSkinnedMesh ? bonesUsedBy(o) : [];
-  for (const b of line.userData.bones) b.userData.restScale ??= b.matrixWorld.getMaxScaleOnAxis();
+  for (const b of line.userData.bones) if (b.userData.restScale == null) b.userData.restScale = b.matrixWorld.getMaxScaleOnAxis();
   line.userData.collapseMorph = collapsingMorph(o.geometry);
   line.userData.stdMat = outlineMaterial;
   line.userData.mxMat = createMxOutlineMaterial(o, src, mxPart);
@@ -1485,8 +1487,8 @@ function drivesActorExit(clip, parts) {
     let open = false, closed = false;
     for (const t of track.times) {
       const w = sample.evaluate(t)[0];
-      open ||= w <= 0.001;
-      closed ||= w >= 0.999999;
+      open = open || w <= 0.001;
+      closed = closed || w >= 0.999999;
       if (open && closed) { switched.add(nodeName); break; }
     }
   }
@@ -1961,7 +1963,7 @@ async function load(modelEntry, motionEntry, wantAnim) {
     keepCafe = null;
     wantAnim = undefined;
   }
-  wantAnim ??= action?.getClip().name;
+  if (wantAnim == null) wantAnim = action?.getClip().name;
   const token = ++loadToken;
   abortCtl?.abort();
   abortCtl = new AbortController();
@@ -2359,7 +2361,7 @@ function forCropPoints(picks, shadow, perMesh, fn, onFrame) {
 // The crop for the current view: camera placement plus the window in that square frame's NDC.
 let cropCache = null;
 function cropFor(times, padding, shadow) {
-  const key = JSON.stringify([current?.name, motionSrc?.name, action?.getClip().name, times.length, times[0], times.at(-1),
+  const key = JSON.stringify([current?.name, motionSrc?.name, action?.getClip().name, times.length, times[0], times[times.length - 1],
     shadow, camera.matrixWorld.elements, outlineUniforms.uWidth.value, outlineUniforms.uRes.value.y, $("outline").checked, $("shader").value]);
   if (cropCache?.key !== key) cropCache = { key, ...measureCrop(times, shadow) };
   return cropWindowFor(cropCache, padding);
@@ -2443,7 +2445,7 @@ function visibleNdc() {
 }
 let viewCropCache = null;
 function viewCropFor(times, padding, shadow) {
-  const key = JSON.stringify([current?.name, motionSrc?.name, action?.getClip().name, times.length, times[0], times.at(-1),
+  const key = JSON.stringify([current?.name, motionSrc?.name, action?.getClip().name, times.length, times[0], times[times.length - 1],
     shadow, camera.matrixWorld.elements, camera.projectionMatrix.elements, visibleNdc()]);
   if (viewCropCache?.key !== key) {
     const savedTime = action?.time;
@@ -3015,7 +3017,7 @@ for (const g of victoryData) {
     const anchor = slot ? { position: slot.position, yaw: slot.yaw } : { position: sl.offset ?? [0, 0, 0] };
     return { trackName: String(sl.position), studentGlb: sl.file, segments, events: [], anchor };
   });
-  (cafeData ??= { interactions: [] }).interactions.push({ id: g.id, kind: "victory", variant: g.variant ?? null, furnitureId: null, furnitureGlb: null,
+  (cafeData ?? (cafeData = { interactions: [] })).interactions.push({ id: g.id, kind: "victory", variant: g.variant ?? null, furnitureId: null, furnitureGlb: null,
     furnitureTracks: [], duration: total, loop: true, multiStudent: true, studentSlots });
 }
 // Field interactions (field-interactions.json): story-map props (Seia's gym ball, Hina (Pajama)'s bed, ...)
@@ -3031,7 +3033,7 @@ for (const g of fieldData) {
       if (st.furniture) furnSegs.push({ clip: st.furniture, start: t, duration: st.duration, clipIn: 0, timeScale: 1 });
     }
   }
-  (cafeData ??= { interactions: [] }).interactions.push({ id: g.id, kind: "field", name: g.name, furnitureId: g.furnitureId,
+  (cafeData ?? (cafeData = { interactions: [] })).interactions.push({ id: g.id, kind: "field", name: g.name, furnitureId: g.furnitureId,
     furnitureGlb: g.furnitureGlb, duration: t, loop: true, multiStudent: g.students.length > 1,
     furnitureTracks: furnSegs.length ? [{ segments: furnSegs }] : [],
     studentSlots: g.students.map((file, i) => ({ trackName: String(i), studentGlb: file, segments: studentSegs[i], events: [], anchor: { position: [0, 0, 0] } })) });
@@ -3954,8 +3956,23 @@ renderer.setAnimationLoop(() => {
   perfFrame(t3, t1 - t0 + (t3 - t2), t2 - t1);
 });
 
-await refreshCacheState();
-fromHash();
+// 不用顶层 await：旧内核（微信/QQ 内置浏览器、老版 WebView）遇到模块里的顶层 await 会直接
+// SyntaxError，整页白屏。改成普通 promise 链，失败时也照样把界面撑起来。
+refreshCacheState()
+  .catch((err) => console.warn("缓存状态读取失败：", err))
+  .then(() => {
+    try {
+      fromHash();
+    } catch (err) {
+      console.warn("初始模型加载失败：", err);
+    }
+  })
+  .catch(() => {})
+  .finally(() => {
+    window.__baBooted = true;
+    const warn = document.getElementById("boot-warn");
+    if (warn) warn.hidden = true;
+  });
 
 
 

@@ -291,6 +291,51 @@
     </dl>
   </div>
 </dialog>
-<script type="module" src="./app.js?v=mx68wdbw"></script>
+<div id="boot-warn" class="boot-warn" hidden>
+  <strong>页面没能启动</strong>
+  <p>如果一直是这样，多半是浏览器内核太旧（常见于微信 / QQ 内置浏览器、旧版安卓 WebView），或者脚本被网络 / 广告拦截插件挡住了。</p>
+  <p>换系统自带浏览器（Chrome、Edge、Safari）打开；在微信里可以点右上角「⋯」→「在浏览器中打开」，也可以先把微信更新到最新版。</p>
+  <p><button type="button" onclick="location.reload()">重新加载</button></p>
+</div>
+<noscript>
+  <div class="boot-warn">
+    <strong>需要开启 JavaScript</strong>
+    <p>这个页面靠 JavaScript 渲染模型，请在浏览器设置里允许 JavaScript 后刷新。</p>
+  </div>
+</noscript>
+<script>
+  // 白屏兜底：模块脚本解析失败（旧内核不支持 ?. / ?? / 模块）或加载失败时，
+  // 主脚本根本不会执行，这里用一段最老的语法把原因讲清楚。
+  (function () {
+    var compatOk = true;
+    try { new Function("var a = {}; return a?.b;"); } catch (e) { compatOk = false; }
+    try { new Function("var a = null; return a ?? 1;"); } catch (e) { compatOk = false; }
+    try { new Function('try { } catch { }'); } catch (e) { compatOk = false; }
+    if (!("noModule" in document.createElement("script"))) compatOk = false;
+    function showWarn() {
+      var box = document.getElementById("boot-warn");
+      if (box) box.hidden = false;
+    }
+    if (!compatOk) showWarn();
+    // 老一点的 Chromium（<92）没有 Array.prototype.at，补上；只补这一个，别的都降到 ES2020 了。
+    if (!Array.prototype.at) {
+      Object.defineProperty(Array.prototype, "at", {
+        writable: true,
+        configurable: true,
+        value: function (n) {
+          const len = this.length >>> 0;
+          let i = Math.trunc(Number(n)) || 0;
+          if (i < 0) i += len;
+          return i < 0 || i >= len ? undefined : this[i];
+        },
+      });
+    }
+    // 模块脚本只要开始执行就会置 __baModuleLoaded，说明内核没问题、只是网慢，别吓人。
+    setTimeout(function () {
+      if (!window.__baBooted && !window.__baModuleLoaded) showWarn();
+    }, 15000);
+  })();
+</script>
+<script type="module" src="./app.js?v=mx6ah036"></script>
 </body>
 </html>
