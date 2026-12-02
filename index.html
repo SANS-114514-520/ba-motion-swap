@@ -3,34 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>蔚蓝档案动作互换 · Blue Archive Motion Swap</title>
-<meta name="description" content="在浏览器中浏览蔚蓝档案学生的模型与动作（Blue Archive Motion Swap）。">
-<meta name="theme-color" content="#161a20">
+<title>蔚蓝档案 模型查看器</title>
+<meta name="description" content="在浏览器中浏览蔚蓝档案学生的模型与动作。">
 <script>try { const t = localStorage.getItem("ba-viewer-theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch {}</script>
-<link rel="preconnect" href="https://raw.githubusercontent.com" crossorigin>
-<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
-<link rel="dns-prefetch" href="https://raw.githubusercontent.com">
-<link rel="dns-prefetch" href="https://cdn.jsdelivr.net">
-<link rel="preload" href="./vendor/three.module.min.js" as="script" crossorigin>
-  <link rel="modulepreload" href="./vendor/three.module.min.js" crossorigin>
 <link rel="stylesheet" href="./style.css">
-<script>
-  // 第二次打开时页面外壳走本地缓存（见 sw.js），首次装好之后基本秒开。
-  if ("serviceWorker" in navigator) {
-    addEventListener("load", () => {
-      navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).catch((e) => console.warn("离线缓存注册失败（不影响使用）", e));
-    });
-  }
-</script>
+<link rel="modulepreload" href="./vendor/three.module.min.js" crossorigin>
 </head>
 <body>
 <div id="app">
   <aside id="sidebar">
     <header class="side-head">
-      <h1 class="brand">
-        <span class="brand-name">蔚蓝档案动作互换</span>
-        <span class="brand-sub">Blue Archive Motion Swap</span>
-      </h1>
+      <h1>模型查看器</h1>
       <span class="head-btns">
         <button id="theme-toggle" class="icon-btn head-btn" title="主题：跟随系统 (T)" aria-label="切换主题">◐</button>
         <button id="shortcuts-btn" class="icon-btn head-btn" title="键盘快捷键 (?)" aria-label="键盘快捷键">?</button>
@@ -43,7 +26,7 @@
     </div>
     <p id="pick-hint" class="hint">选择要展示的学生。</p>
     <div class="search-row">
-      <input id="search" type="search" placeholder="搜索学生（中文/罗马音） (/)" autocomplete="off" aria-label="搜索学生">
+      <input id="search" type="search" placeholder="搜索学生 (/)" autocomplete="off" aria-label="搜索学生">
       <button id="random-btn" class="btn subtle random-btn" title="随机选择 (N)" aria-label="随机挑一个学生">
         <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
           <path d="M1.5 4.5h2.7c1.2 0 2.2.6 2.9 1.6l1.8 3.8c.7 1 1.7 1.6 2.9 1.6h2.7M1.5 11.5h2.7c1 0 1.9-.4 2.5-1.2M14.5 4.5h-2.7c-1 0-1.9.4-2.5 1.2M12.8 2.6l1.9 1.9-1.9 1.9M12.8 9.6l1.9 1.9-1.9 1.9"/>
@@ -85,10 +68,7 @@
     <ul id="list" role="listbox" aria-label="学生"></ul>
     <footer class="side-foot">
       <div id="storage">—</div>
-      <div class="foot-actions">
-        <button id="prefetch" class="btn subtle small" title="把几位常用学生的默认模型先下载到本机，之后点开就是秒开">预下载常用学生</button>
-        <button id="clear-all" class="btn subtle">清除全部下载</button>
-      </div>
+      <button id="clear-all" class="btn subtle">清除已下载</button>
     </footer>
   </aside>
 
@@ -97,7 +77,7 @@
     <button id="open-side" class="btn floating" aria-label="显示学生列表">☰ 学生</button>
     <div id="empty" class="overlay">
       <p>选择一名学生以加载其模型。</p>
-      <p class="muted">模型只会从 GitHub 下载一次，之后保存在本机缓存里，断网也能打开下载过的学生。</p>
+      <p class="muted">模型只会从 GitHub 下载一次，之后保存在浏览器中。</p>
       <button id="empty-random" class="btn">随机学生</button>
       <p class="muted repo-note">在 <a href="https://github.com/kotonbu/ba-motion-swap" target="_blank" rel="noopener">GitHub</a> 上查看源码或报告问题。</p>
     </div>
@@ -152,6 +132,18 @@
       <p class="mx-foot">通道：身体 · 脸 · 头发 · 眼嘴 · 眉毛 · 光环</p>
     </aside>
 
+    <pre id="perf" class="perf hidden" aria-hidden="true"></pre>
+    <button id="previews-btn" class="btn previews-btn" title="动画预览 (P)" aria-controls="previews" aria-expanded="false">▦ 预览</button>
+    <aside id="previews" class="previews hidden" aria-label="动画预览">
+      <header class="previews-head">
+        <h3>动画 <span id="previews-count" class="muted"></span></h3>
+        <button id="previews-close" type="button" class="icon-btn" aria-label="关闭动画预览">✕</button>
+      </header>
+      <div id="previews-filters" class="previews-filters" role="group" aria-label="Show animations of a kind"></div>
+      <div id="previews-list" class="previews-list"></div>
+      <p id="previews-note" class="previews-note muted hidden"></p>
+    </aside>
+
     <section id="controls" class="hidden">
       <div class="row chips">
         <button id="chip-model" class="chip" title="更换模型">
@@ -163,7 +155,7 @@
         </button>
         <button id="reset-motion" class="icon-btn hidden" title="使用模型自身的动作" aria-label="使用模型自身的动作">✕</button>
         <span class="spacer"></span>
-        <button id="delete-model" class="btn subtle small">删除本模型下载</button>
+        <button id="delete-model" class="btn subtle small">删除已下载</button>
         <button id="hide-controls" class="icon-btn panel-hide" title="隐藏控制面板 (H)" aria-label="隐藏控制面板">
           <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
@@ -195,7 +187,7 @@
           </button>
         </span>
         <input id="scrub" type="range" min="0" max="1" step="0.001" value="0" aria-label="动画时间">
-        <span id="time" class="mono">0.00s</span>
+        <span id="time" class="mono" title="点这里查看性能统计 (D)">0.00s</span>
         <label class="field inline">速度
           <select id="speed">
             <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
@@ -215,6 +207,7 @@
           <button id="mx-tune-btn" type="button" class="icon-btn small-icon hidden" title="调整蔚蓝档案（MX）着色器" aria-label="调整蔚蓝档案（MX）着色器" aria-expanded="false">⚙</button>
         </span>
         <label class="check"><input type="checkbox" id="outline" checked> 描边</label>
+        <label class="check" title="地面与家具的阴影"><input type="checkbox" id="shadows" checked> 阴影</label>
         <label class="field inline">光环
           <select id="halo" autocomplete="off">
             <option value="model" selected>模型自带</option>
@@ -226,19 +219,8 @@
           <select id="props" autocomplete="off">
             <option value="all" selected>全部</option>
             <option value="noacc">无配件</option>
+            <option value="nofurn" disabled>无家具互动</option>
             <option value="none">无</option>
-          </select>
-        </label>
-        <label class="field inline lab-only" title="把别的学生手里的枪/武器换过来（实验功能）">枪械
-          <select id="gun-src" autocomplete="off">
-            <option value="" selected>模型自带</option>
-            <option value="off">隐藏</option>
-          </select>
-        </label>
-        <label class="field inline" title="把别的学生头上的光环换过来">光环来源
-          <select id="halo-src" autocomplete="off">
-            <option value="" selected>跟随上面的光环设置</option>
-            <option value="off">隐藏</option>
           </select>
         </label>
         <label class="check" title="循环 (L)"><input type="checkbox" id="loop" checked> 循环</label>
@@ -248,7 +230,6 @@
         </span>
         <label class="check" title="切换学生时保持当前镜头"><input type="checkbox" id="keep-cam" checked> 保持镜头</label>
         <button id="reset-cam" class="btn subtle small" title="重置镜头 (R) · 脸部特写 (F)">重置镜头</button>
-        <button id="lab-btn" class="btn subtle small" title="实验区：输入密码后可试用枪械 / 光环互换">实验区</button>
         <button id="export-btn" class="btn small" title="导出 (E)">导出…</button>
       </div>
     </section>
@@ -259,21 +240,7 @@
   </main>
 </div>
 <dialog id="export-dialog" aria-labelledby="export-title"></dialog>
-<dialog id="lab-dialog" aria-labelledby="lab-title">
-  <div class="shortcuts-body">
-    <header class="export-head">
-      <h2 id="lab-title">实验区</h2>
-      <button type="button" class="icon-btn" id="close-lab" aria-label="关闭">✕</button>
-    </header>
-    <p class="hint">枪械互换还在打磨中。输入密码解锁后，面板上会多出「枪械」这一项。</p>
-    <form id="lab-form" class="lab-form">
-      <input id="lab-pass" type="password" inputmode="numeric" autocomplete="off" placeholder="密码">
-      <button class="btn small" type="submit">解锁</button>
-    </form>
-    <p id="lab-msg" class="hint" hidden></p>
-    <button id="lab-lock" class="btn subtle small" type="button" hidden>重新锁上实验区</button>
-  </div>
-</dialog><dialog id="shortcuts-dialog" aria-labelledby="shortcuts-title">
+<dialog id="shortcuts-dialog" aria-labelledby="shortcuts-title">
   <div class="shortcuts-body">
     <header class="export-head">
       <h2 id="shortcuts-title">键盘快捷键</h2>
@@ -285,6 +252,8 @@
       <div><dt><kbd>L</kbd></dt><dd>开关循环</dd></div>
       <div><dt><kbd>R</kbd></dt><dd>重置镜头</dd></div>
       <div><dt><kbd>F</kbd></dt><dd>脸部特写</dd></div>
+      <div><dt><kbd>P</kbd></dt><dd>动画预览</dd></div>
+      <div><dt><kbd>D</kbd></dt><dd>Performance overlay (FPS), or tap the time</dd></div>
       <div><dt><kbd>X</kbd></dt><dd>交换模型与动作学生</dd></div>
       <div><dt><kbd>N</kbd></dt><dd>随机学生（按当前标签页决定换模型还是换动作）</dd></div>
       <div><dt><kbd>M</kbd></dt><dd>切换 模型 / 动作 标签</dd></div>
@@ -293,26 +262,10 @@
       <div><dt><kbd>H</kbd></dt><dd>显示 / 隐藏控制面板</dd></div>
       <div><dt><kbd>T</kbd></dt><dd>主题：跟随系统 / 浅色 / 深色</dd></div>
       <div><dt><kbd>E</kbd></dt><dd>导出</dd></div>
-      <div><dt><kbd>?</kbd></dt><dd>本快捷键列表</dd></div>
+      <div><dt><kbd>?</kbd></dt><dd>这张列表</dd></div>
     </dl>
   </div>
 </dialog>
-<script>
-// 浏览器兼容性自检：太旧的浏览器不支持 ES module（<script type="module">），
-// 页面会直接白屏，这里先给一句人话提示，免得看起来像"打不开"。
-// 注意：页面已经不再使用 import map，所以只检查 module 支持即可。
-try {
-  const canModules = "noModule" in document.createElement("script");
-  if (!canModules) {
-    const tip = document.createElement("div");
-    tip.style.cssText = "position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;padding:32px;background:#0f1620;color:#e8eef7;font:15px/1.7 system-ui,'Microsoft YaHei',sans-serif;text-align:center";
-    tip.innerHTML = "<div>这个浏览器太旧了，打不开页面。<br>请用新版的 Edge、Chrome、Firefox，或把微信 / QQ 升级到最新版本。<br><br>"
-      + "如果还是打不开，点右上角「⋯」→「在浏览器中打开」试试。</div>";
-    document.documentElement.appendChild(tip);
-  }
-} catch (e) {}
-</script>
-<script type="module" src="./app.js?v=mx4vc5xw"></script>
-
+<script type="module" src="./app.js"></script>
 </body>
 </html>

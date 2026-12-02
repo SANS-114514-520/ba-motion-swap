@@ -1,7 +1,7 @@
 // Export dialog: PNG (still), APNG, GIF, animated WebP and WebM, rendered frame by frame off screen.
 // Loaded on demand by app.js; talks to the viewer only through the `renderer` bridge it is given.
 
-const GIFENC = "./vendor/gifenc.esm.js";
+const GIFENC = "https://cdn.jsdelivr.net/npm/gifenc@1.0.3/+esm";
 const STORE_KEY = "ba-viewer-export";
 
 const FORMATS = [
@@ -12,28 +12,15 @@ const FORMATS = [
   { id: "webm", label: "WebM", sub: "视频", anim: true, ext: "webm" },
 ];
 const SIZES = [512, 768, 1024, 1440, 1920, 2560, 3840];
-const ASPECTS = [["viewport", "视口"], ["1:1", "1:1"], ["4:5", "4:5"], ["9:16", "9:16"], ["16:9", "16:9"]];
+// "model": the image takes the model's own shape, cropped to it (over every exported frame) plus padding
+const ASPECTS = [["viewport", "视口"], ["model", "Model (crop)"], ["1:1", "1:1"], ["4:5", "4:5"], ["9:16", "9:16"], ["16:9", "16:9"]];
 const ASPECT_VALUE = { "1:1": 1, "4:5": 4 / 5, "9:16": 9 / 16, "16:9": 16 / 9 };
-const FPS = [10, 12, 15, 20, 24, 25, 30, 50, 60];
-// GIF 的帧间隔以 1/100 秒存储，浏览器会把小于 2cs（20ms）的间隔当成 100ms 播，
-// 所以 GIF 最高只给到 50fps；APNG / WebP / WebM 没有这个限制。
-const GIF_MAX_FPS = 50;
-const fpsChoices = (fmt) => (fmt.id === "gif" ? FPS.filter((v) => v <= GIF_MAX_FPS) : FPS);
-// 导出速度：0.25×（慢放 4 倍）到 2×（快放 2 倍）；auto = 跟随当前播放速度
-const SPEEDS = [0.25, 0.5, 0.75, 1, 1.5, 2];
-
-// ---------- 设备档位 ----------
-// 手机/平板：GPU 弱、可用内存少，而且切到别的 App 时 requestAnimationFrame 会完全停下。
-// 下面这几个参数专门给这一类设备降配，桌面端保持原来的画质。
-const TOUCH = (() => { try { return matchMedia("(pointer: coarse)").matches; } catch { return false; } })();
-const MOBILE = TOUCH || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
-const SIZE_CAP = MOBILE ? 1920 : 3840; // 1920×1440 一帧就要 11MB，再大手机上很容易直接崩标签页
-const RT_SAMPLES = MOBILE ? 0 : 4; // 关掉 MSAA：省显存、读回也快，手机上肉眼几乎看不出差别
+const FPS = [10, 12, 15, 24, 30, 60];
 
 const DEFAULTS = {
   format: "png", sizeStill: 1920, sizeAnim: 1024, aspect: "viewport", transparent: false, shadow: true,
-  framing: "fit", padding: 8,
-  fps: 24, quality: 80, colors: 256, speed: 1,
+  framing: "fit", padding: 8, crop: "model",
+  fps: 24, quality: 80, colors: 256,
 };
 
 // ---------- capabilities ----------
@@ -70,21 +57,11 @@ const unsupportedReason = (id, caps) => ({
 const alphaSupport = (id, caps) => (id === "webm" ? caps.webmAlpha : true); // GIF: 1-bit
 
 // ---------- settings ----------
-const SETTINGS_VERSION = 2;
 function loadSettings() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(STORE_KEY) || "{}");
-    const s = { ...DEFAULTS, ...raw };
-    // v1 的默认速度是「跟随播放」，导出常在播放器被调慢时跟着变慢；升级后默认回 1×
-    if (raw.v !== SETTINGS_VERSION) {
-      s.speed = 1;
-      s.fps = Math.min(Number(s.fps) || 24, s.format === "gif" ? GIF_MAX_FPS : 60);
-    }
-    return s;
-  } catch { return { ...DEFAULTS }; }
+  try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(STORE_KEY) || "{}") }; } catch { return { ...DEFAULTS }; }
 }
 function saveSettings(s) {
-  try { localStorage.setItem(STORE_KEY, JSON.stringify({ ...s, v: SETTINGS_VERSION })); } catch {}
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(s)); } catch {}
 }
 
 // ---------- dialog ----------
@@ -99,9 +76,6 @@ export async function openExport(bridge) {
   if (!lastInfo.ready) return;
   range = { start: 0, end: lastInfo.duration };
   if (unsupportedReason(settings.format, caps)) settings.format = "png";
-  if (settings.format === "gif" && settings.fps > GIF_MAX_FPS) settings.fps = GIF_MAX_FPS;
-  if (settings.sizeAnim > SIZE_CAP) settings.sizeAnim = SIZE_CAP;
-  if (settings.sizeStill > SIZE_CAP) settings.sizeStill = SIZE_CAP;
   renderForm();
   if (!dialog.open) dialog.showModal();
 }
@@ -132,33 +106,31 @@ function renderForm() {
     </fieldset>
     <div class="export-grid">
       <label class="field">尺寸（最长边）
-        <select name="size">${SIZES.map((v) => {
-          const over = v > SIZE_CAP;
-          return `<option value="${v}" ${v === settings[sizeKey] ? "selected" : ""} ${over ? "disabled" : ""}>${v} px${over ? "（手机上限）" : ""}</option>`;
-        }).join("")}</select>
+        <select name="size">${SIZES.map((v) => `<option value="${v}" ${v === settings[sizeKey] ? "selected" : ""}>${v} px</option>`).join("")}</select>
       </label>
       <label class="field">宽高比
         <select name="aspect">${ASPECTS.map(([v, l]) => `<option value="${v}" ${v === settings.aspect ? "selected" : ""}>${l}</option>`).join("")}</select>
       </label>
+      ${settings.aspect === "model" ? `
+      <label class="field">Crop to
+        <select name="crop">
+          <option value="model" ${settings.crop !== "view" ? "selected" : ""}>Whole model</option>
+          <option value="view" ${settings.crop === "view" ? "selected" : ""}>What's in view</option>
+        </select>
+      </label>` : `
       <label class="field">取景
         <select name="framing">
           <option value="fit" ${settings.framing === "fit" ? "selected" : ""}>适配模型</option>
           <option value="view" ${settings.framing === "view" ? "selected" : ""}>当前视角</option>
         </select>
-      </label>
-      ${settings.framing === "fit" ? `
+      </label>`}
+      ${settings.framing === "fit" || settings.aspect === "model" ? `
       <label class="field">留白
         <select name="padding">${[0, 4, 8, 15, 25].map((v) => `<option value="${v}" ${v === settings.padding ? "selected" : ""}>${v}%</option>`).join("")}</select>
       </label>` : ""}
       ${fmt.anim ? `
-      <label class="field" title="${fmt.id === "gif" ? "GIF 每帧最短 20ms，所以最高 50fps；再高浏览器会当成 100ms 播，看起来像慢动作。" : ""}">帧率
-        <select name="fps">${fpsChoices(fmt).map((v) => `<option value="${v}" ${v === settings.fps ? "selected" : ""}>${v} fps${v === GIF_MAX_FPS && fmt.id === "gif" ? "（上限）" : ""}</option>`).join("")}</select>
-      </label>
-      <label class="field">速度
-        <select name="speed">
-          ${SPEEDS.map((v) => `<option value="${v}" ${v === settings.speed ? "selected" : ""}>${v}×${v < 1 ? " 慢放" : v > 1 ? " 快放" : ""}</option>`).join("")}
-          <option value="auto" ${settings.speed === "auto" ? "selected" : ""}>跟随播放（${info.speed}×）</option>
-        </select>
+      <label class="field">帧率
+        <select name="fps">${FPS.map((v) => `<option value="${v}" ${v === settings.fps ? "selected" : ""}>${v} fps</option>`).join("")}</select>
       </label>` : ""}
       ${fmt.id === "gif" ? `
       <label class="field">颜色数
@@ -201,14 +173,14 @@ function readForm() {
   s.format = fmt.id;
   s[fmt.anim ? "sizeAnim" : "sizeStill"] = Number(fd.get("size"));
   s.aspect = fd.get("aspect");
-  if (fd.has("fps")) s.fps = Math.min(Number(fd.get("fps")) || 24, fmt.id === "gif" ? GIF_MAX_FPS : 60);
-  if (fd.has("speed")) s.speed = fd.get("speed") === "auto" ? "auto" : Number(fd.get("speed")) || 1;
+  if (fd.has("fps")) s.fps = Number(fd.get("fps"));
   if (fd.has("colors")) s.colors = Number(fd.get("colors"));
   if (fd.has("quality")) s.quality = Number(fd.get("quality"));
   if (!f.elements.transparent.disabled) s.transparent = f.elements.transparent.checked;
   s.shadow = f.elements.shadow.checked;
   s.framing = fd.get("framing") || s.framing;
   if (fd.has("padding")) s.padding = Number(fd.get("padding"));
+  if (fd.has("crop")) s.crop = fd.get("crop");
   if (fd.has("start")) {
     const d = lastInfo.duration;
     range.start = clamp(Number(fd.get("start")) || 0, 0, d);
@@ -219,27 +191,23 @@ function readForm() {
 }
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
+const cropOptions = (s, fmt) => ({ times: fmt.anim ? frameTimes(s) : [lastInfo.time], padding: s.padding / 100, shadow: s.shadow, crop: s.crop === "view" ? "view" : "model" });
 function outputSize(s, fmt) {
-  const long = Math.min(fmt.anim ? s.sizeAnim : s.sizeStill, SIZE_CAP);
-  const aspect = s.aspect === "viewport" ? lastInfo.viewportAspect : ASPECT_VALUE[s.aspect];
+  const long = fmt.anim ? s.sizeAnim : s.sizeStill;
+  const aspect = s.aspect === "viewport" ? lastInfo.viewportAspect
+    : s.aspect === "model" ? renderer.cropAspect(cropOptions(s, fmt))
+    : ASPECT_VALUE[s.aspect];
   let w = aspect >= 1 ? long : Math.round(long * aspect);
   let h = aspect >= 1 ? Math.round(long / aspect) : long;
   if (fmt.id === "webm") { w -= w % 2; h -= h % 2; }
   return { w: Math.max(2, w), h: Math.max(2, h) };
 }
 
-// 导出速度倍率：选了具体值就用它，auto 跟随当前播放速度
-const exportSpeed = (s) => (s.speed === "auto" || !(Number(s.speed) > 0) ? lastInfo.speed : Number(s.speed));
-
-// frame times: one loop of [start, end) at the chosen export speed
-// 手机上内存和 CPU 都吃紧，帧数太多会长时间占着主线程、看起来像卡死。
-const MOBILE_FRAME_CAP = 360;
-
+// frame times: one loop of [start, end) at the current playback speed
 function frameTimes(s) {
-  const speed = exportSpeed(s);
+  const { speed } = lastInfo;
   const span = Math.max(0, range.end - range.start);
-  let n = Math.max(1, Math.round((span / speed) * s.fps));
-  if (MOBILE && n > MOBILE_FRAME_CAP) n = MOBILE_FRAME_CAP;
+  const n = Math.max(1, Math.round((span / speed) * s.fps));
   return Array.from({ length: n }, (_, i) => range.start + (i * speed) / s.fps);
 }
 
@@ -251,12 +219,7 @@ function updateSummary() {
   if (fmt.anim) {
     const n = frameTimes(s).length;
     text += ` · ${n} frame${n === 1 ? "" : "s"} · ${(n / s.fps).toFixed(2)} s`;
-    const speed = exportSpeed(s);
-    if (speed !== 1) text += `（${speed}× ${speed < 1 ? "慢放" : "快放"}）`;
-    const cap = s.format === "gif" ? GIF_MAX_FPS : 60;
-    if (speed < 1 && s.fps < cap) text += `｜想更顺滑可把帧率调到 ${cap} fps`;
-    if (MOBILE && n > 600) text += "｜手机上帧数太多会很慢，可以缩短时长或降帧率";
-    if (MOBILE && n === MOBILE_FRAME_CAP) text += `｜手机上已自动截短到 ${MOBILE_FRAME_CAP} 帧`;
+    if (lastInfo.speed !== 1) text += ` (at ${lastInfo.speed}× speed)`;
     if (range.end <= range.start) text = "结束时间必须晚于开始时间。";
   }
   dialog.querySelector(".export-summary").textContent = text;
@@ -266,16 +229,14 @@ function updateSummary() {
 function bindForm() {
   const f = dialog.querySelector("form");
   f.addEventListener("change", (e) => {
-    if (e.target.name === "format") {
-      settings.format = e.target.value;
-      if (settings.format === "gif" && settings.fps > GIF_MAX_FPS) settings.fps = GIF_MAX_FPS;
-      saveSettings(settings); renderForm(); return;
-    }
-    if (e.target.name === "framing") { readForm(); renderForm(); return; }
+    if (e.target.name === "format") { settings.format = e.target.value; saveSettings(settings); renderForm(); return; }
+    if (e.target.name === "framing" || e.target.name === "aspect") { readForm(); renderForm(); return; }
     updateSummary();
   });
   f.addEventListener("input", (e) => {
     if (e.target.name === "quality") dialog.querySelector(".q-val").textContent = e.target.value;
+    // the Model crop re-measures the clip for a new time range: wait until the field is done (its change event)
+    if (settings.aspect === "model" && (e.target.name === "start" || e.target.name === "end")) return;
     if (e.target.type !== "radio") updateSummary();
   });
   f.addEventListener("submit", (e) => { e.preventDefault(); run("save"); });
@@ -310,14 +271,7 @@ function setProgress(frac, text) {
   if (st && text) st.textContent = text;
 }
 
-// 手机上切到别的 App、或浏览器判定页面不可见时，rAF 会完全停下来。
-// 导出循环如果一直等 rAF，就会卡在“正在导出”再也不动 —— 250ms 等不到就直接放行。
-const yieldToUI = () => new Promise((resolve) => {
-  let done = false;
-  const go = () => { if (done) return; done = true; resolve(); };
-  requestAnimationFrame(go);
-  setTimeout(go, 250);
-});
+const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
 const aborted = (signal) => { if (signal.aborted) throw new DOMException("Cancelled", "AbortError"); };
 
 async function run(mode) {
@@ -328,12 +282,11 @@ async function run(mode) {
   abortCtl = new AbortController();
   const signal = abortCtl.signal;
   showProgress("准备中…");
-  await yieldToUI();
+  await nextFrame();
   const fitTimes = fmt.anim ? frameTimes(s) : [lastInfo.time];
   renderer.begin({
     width: w, height: h, transparent, shadow: s.shadow,
-    fit: s.framing === "fit", padding: s.padding / 100, times: fitTimes,
-    samples: RT_SAMPLES,
+    fit: s.framing === "fit", crop: s.aspect === "model" && (s.crop === "view" ? "view" : "model"), padding: s.padding / 100, times: fitTimes,
   });
   let blob = null;
   try {
@@ -397,26 +350,12 @@ function rgbaToBlob(px, w, h, type, quality) {
 }
 
 // render every frame, reporting progress; calls onFrame(rgba, index)
-// 只在需要重画进度条时才让出一帧：以前每渲一帧都 await requestAnimationFrame，
-// 相当于给每帧强行加了 ~16ms 下限，600 帧的慢放导出光等就多花 10 秒。
 async function renderFrames(times, signal, onFrame, from = 0, share = 1, label = "渲染帧") {
-  const total = times.length;
-  const started = performance.now();
-  let painted = started;
-  for (let i = 0; i < total; i++) {
+  for (let i = 0; i < times.length; i++) {
     aborted(signal);
     await onFrame(renderer.frame(times[i]), i);
-    const done = i + 1;
-    const now = performance.now();
-    if (now - painted < 70 && done < total) continue;
-    let text = `${label} ${done} / ${total}`;
-    if (done >= 6 && done < total) {
-      const eta = ((now - started) / done) * (total - done);
-      if (eta > 400) text += ` · 约剩 ${Math.ceil(eta / 1000)} 秒`;
-    }
-    setProgress(from + (share * done) / total, text);
-    await yieldToUI();
-    painted = performance.now();
+    setProgress(from + (share * (i + 1)) / times.length, `${label} ${i + 1} / ${times.length}`);
+    await nextFrame();
   }
 }
 
@@ -467,109 +406,41 @@ async function encodeAPNG({ times, w, h, s, signal }) {
   const parts = [new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])];
   parts.push(pngChunk("IHDR", concat([u32be(w), u32be(h), new Uint8Array([8, 6, 0, 0, 0])])));
   parts.push(pngChunk("acTL", concat([u32be(times.length), u32be(0)])));
-  // 压缩跑在 CompressionStream 的线程里，和下一帧的渲染可以重叠；同时最多排队 3 帧，
-  // 既不空转也不至于把大尺寸的过滤缓冲堆满内存。
-  const deflated = new Array(times.length);
-  const inflight = new Set();
-  const LIMIT = 3;
-  await renderFrames(times, signal, async (px, i) => {
-    while (inflight.size >= LIMIT) await Promise.race(inflight);
-    const job = deflate(filterSub(px, w, h)).then((d) => { deflated[i] = d; }).finally(() => inflight.delete(job));
-    inflight.add(job);
-  });
-  await Promise.all([...inflight]);
   let seq = 0;
-  for (let i = 0; i < times.length; i++) {
-    aborted(signal);
+  await renderFrames(times, signal, async (px, i) => {
     parts.push(pngChunk("fcTL", concat([
       u32be(seq++), u32be(w), u32be(h), u32be(0), u32be(0),
       u16be(1), u16be(s.fps), new Uint8Array([0, 0]), // delay 1/fps s; dispose none; blend source
     ])));
-    parts.push(i === 0 ? pngChunk("IDAT", deflated[i]) : pngChunk("fdAT", concat([u32be(seq++), deflated[i]])));
-  }
+    const data = await deflate(filterSub(px, w, h));
+    parts.push(i === 0 ? pngChunk("IDAT", data) : pngChunk("fdAT", concat([u32be(seq++), data])));
+  });
   parts.push(pngChunk("IEND", new Uint8Array(0)));
   return new Blob(parts, { type: "image/png" });
 }
 
 // ---------- GIF (gifenc) ----------
-// 手机上把 LZW 编码放进 worker：主线程渲染下一帧时，编码线程并行压上一帧，
-// 前两帧之外最多再压一帧（pending >= 2 才等），内存不会随帧数涨。
-async function encodeGifInWorker({ times, w, h, s, palette, transparent, transparentIndex, mapFrame, signal }) {
-  const worker = new Worker(new URL("./gif-worker.js", import.meta.url), { type: "module" });
-  const acks = new Map();
-  let fail = null;
-  let readyResolve, readyReject, doneResolve, doneReject;
-  const ready = new Promise((res, rej) => { readyResolve = res; readyReject = rej; });
-  const done = new Promise((res, rej) => { doneResolve = res; doneReject = rej; });
-  const abortAll = (err) => {
-    fail = err;
-    readyReject(err);
-    doneReject(err);
-    for (const res of acks.values()) res();
-    acks.clear();
-  };
-  worker.onmessage = (event) => {
-    const m = event.data;
-    if (m.type === "ready") readyResolve();
-    else if (m.type === "done") { const res = acks.get(m.frameIndex); acks.delete(m.frameIndex); if (res) res(); }
-    else if (m.type === "blob") doneResolve(m.buffer);
-    else if (m.type === "error") abortAll(new Error(m.message));
-  };
-  worker.onerror = (event) => abortAll(new Error(event.message || "GIF 编码线程出错"));
-  try {
-    worker.postMessage({ type: "init", width: w, height: h, transparent, transparentIndex, palette });
-    await ready;
-    const unit = 100 / s.fps; // 1/100 s
-    const pending = [];
-    await renderFrames(times, signal, (px, i) => {
-      if (fail) throw fail;
-      const index = mapFrame(px).slice(); // 映射结果会被下一帧复用，先拷一份再转移
-      const delay = (Math.round((i + 1) * unit) - Math.round(i * unit)) * 10;
-      const ack = new Promise((res) => acks.set(i, res));
-      worker.postMessage({ type: "frame", index: index.buffer, frameIndex: i, delay }, [index.buffer]);
-      pending.push(ack);
-      return pending.length >= 2 ? pending.shift() : undefined;
-    }, 0.15, 0.85);
-    await Promise.all(pending);
-    worker.postMessage({ type: "finish" });
-    const buffer = await done;
-    return new Blob([buffer], { type: "image/gif" });
-  } finally {
-    worker.terminate();
-  }
-}
-
 async function encodeGIF({ times, w, h, s, transparent, signal }) {
   setProgress(0, "正在加载 GIF 编码器…");
   const { GIFEncoder, quantize } = await import(GIFENC);
   const format = transparent ? "rgba4444" : "rgb565";
-  // one shared palette from several frames across the clip, so colours don't flicker between frames
-  // 手机上少采样几帧、少采一些像素：调色板差别很小，但能省下大约一半的前期渲染时间
-  const count = Math.min(MOBILE ? 6 : 10, times.length);
+  // one shared palette from ~16 frames across the clip, so colours don't flicker between frames
+  const count = Math.min(16, times.length);
   const picks = [...new Set(Array.from({ length: count }, (_, k) =>
     Math.round((k * (times.length - 1)) / Math.max(1, count - 1))))];
-  const samplePixels = MOBILE ? 140000 : 260000;
-  const stride = Math.max(1, Math.round(Math.sqrt((w * h * picks.length) / samplePixels)));
+  const stride = Math.max(1, Math.round(Math.sqrt((w * h * picks.length) / 400000))); // ~400k sample pixels
   const samples = [];
   await renderFrames(picks.map((i) => times[i]), signal, (px) => {
     for (let y = 0; y < h; y += stride) for (let x = 0; x < w; x += stride) {
       const i = (y * w + x) * 4;
       samples.push(px[i], px[i + 1], px[i + 2], px[i + 3]);
     }
-  }, 0, 0.15, "采样调色板");
+  }, 0, 0.15, "Building palette");
   const palette = quantize(new Uint8Array(samples), s.colors, { format, oneBitAlpha: transparent, clearAlpha: transparent });
   const transparentIndex = transparent ? Math.max(0, palette.findIndex((c) => c[3] === 0)) : 0;
-  const mapFrame = paletteMapper(palette, w * h, transparent, transparentIndex);
-  if (typeof Worker !== "undefined") { // 有 Worker 就把 LZW 挪到后台线程（手写内联路径仍作兜底）
-    try {
-      return await encodeGifInWorker({ times, w, h, s, palette, transparent, transparentIndex, mapFrame, signal });
-    } catch (e) {
-      if (e.name === "AbortError") throw e;
-      console.warn("GIF 编码线程不可用，改回主线程", e);
-    }
-  }
   const gif = GIFEncoder();
   const unit = 100 / s.fps; // in 1/100 s
+  const mapFrame = paletteMapper(palette, w * h, transparent, transparentIndex);
   await renderFrames(times, signal, (px, i) => {
     const index = mapFrame(px);
     const delay = (Math.round((i + 1) * unit) - Math.round(i * unit)) * 10; // spread rounding, in ms
@@ -596,7 +467,7 @@ function paletteMapper(palette, count, transparent, transparentIndex) {
     pr.push(c[0]); pg.push(c[1]); pb.push(c[2]); idx.push(i);
   });
   const cache = new Map();
-  const search = (r, g, b) => {
+  const nearest = (r, g, b) => {
     const key = (r << 16) | (g << 8) | b;
     let best = cache.get(key);
     if (best !== undefined) return best;
@@ -610,22 +481,10 @@ function paletteMapper(palette, count, transparent, transparentIndex) {
     cache.set(key, best);
     return best;
   };
-  // 手机上逐像素做 256 次距离计算太慢：先在 32×32×32 的色格里各挑一次最近色（约 30ms 的一次性开销），
-  // 之后每像素只查表。5 位量化带来的误差远小于调色板本身的色差，肉眼看不出来。
-  let lut = null;
-  if (MOBILE) {
-    lut = new Uint8Array(32768);
-    for (let i = 0; i < 32768; i++) {
-      lut[i] = search(((i >> 10) & 31) * 8 + 4, ((i >> 5) & 31) * 8 + 4, (i & 31) * 8 + 4);
-    }
-  }
-  const nearest = lut
-    ? (r, g, b) => lut[((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3)]
-    : search;
   const last = new Int16Array(count).fill(-1);
   const ref = new Uint8Array(count * 3);
-  const out = new Uint8Array(count); // reused frame to frame: writeFrame 会立刻把它写进 LZW 流
   return (px) => {
+    const out = new Uint8Array(count);
     for (let p = 0, i = 0; p < count; p++, i += 4) {
       if (transparent && px[i + 3] < 128) { out[p] = transparentIndex; last[p] = -1; continue; }
       const r = px[i], g = px[i + 1], b = px[i + 2], o = p * 3;
@@ -664,8 +523,6 @@ async function encodeWebP({ times, w, h, s, transparent, signal }) {
   const frames = [];
   let hasAlpha = transparent;
   const unit = 1000 / s.fps;
-  // 注意：这里必须逐帧串行调用 toBlob。部分环境（无头/软件编码）同时发起两个 WebP
-  // toBlob 会永久挂住，试过并行流水线反而会卡在「准备中…」，所以保持串行。
   await renderFrames(times, signal, async (px, i) => {
     const blob = await rgbaToBlob(px, w, h, "image/webp", s.quality / 100);
     const bytes = new Uint8Array(await blob.arrayBuffer());

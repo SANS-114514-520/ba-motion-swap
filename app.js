@@ -1,6 +1,6 @@
 import * as THREE from "./vendor/three.module.min.js";
-import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js?v=2";
-import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js?v=2";
+import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
+import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -11,7 +11,6 @@ import {
   createMxOutlineMaterial,
   isSharedMxTexture,
 } from "./mx-shaders.js";
-import { zhClip } from "./labels-zh.js";
 
 const CACHE_NAME = "ba-models-v1";
 const $ = (id) => document.getElementById(id);
@@ -70,68 +69,22 @@ $("theme-toggle").addEventListener("click", cycleTheme);
 const manifest = await fetch("./models.json").then((r) => r.json());
 const models = manifest.models;
 const byName = new Map(models.map((m) => [m.name, m]));
-// 走本地服务器的 /m/ 代理：首次回源 GitHub，之后直接用本机磁盘缓存（见 serve.mjs）
+// pinned to the manifest's commit, so a cached copy is always the right version
 const repoUrl = (path) =>
-  new URL(`./m/${path.split("/").map(encodeURIComponent).join("/")}`, import.meta.url).href;
-// 纯静态托管（比如 GitHub Pages / Cloudflare Pages）没有 /m/ 代理，这里留一条直连 GitHub 的退路。
-// 实测 2026-11：raw 单条约 60 KB/s、jsDelivr 约 48 KB/s，ghproxy 一类公共代理只有 3–11 KB/s。
-// 所以顺序是 raw → jsDelivr → 慢代理，并行时只用探测最快的前两个站点。
-const rawUrl = (path) =>
   `https://raw.githubusercontent.com/${manifest.repo}/${manifest.commit}/${path.split("/").map(encodeURIComponent).join("/")}`;
-const mirrorList = (path) => {
-  const enc = path.split("/").map(encodeURIComponent).join("/");
-  const raw = rawUrl(path);
-  return [
-    raw,
-    `https://cdn.jsdelivr.net/gh/${manifest.repo}@${manifest.commit}/${enc}`,
-    `https://gh-proxy.com/${raw}`,
-    `https://ghproxy.net/${raw}`,
-  ];
-};
-// 兼容旧引用：默认第一个（直连）
-const upstreamUrl = (path) => rawUrl(path);
 const modelUrl = (m) => repoUrl(m.file);
-// 中文译名表：罗马音 / 英文形态 → 简体中文（由 tools/build-names-zh.mjs 生成）
-const namesZh = await fetch("./names-zh.json")
-  .then((r) => r.json())
-  .catch(() => ({ bases: {}, variants: {} }));
-// 家具 id → 中文名（tools/build-furniture-zh.mjs 生成），用于互动下拉与家具动画名
-const furnitureZh = await fetch("./furniture-zh.json")
-  .then((r) => r.json())
-  .catch(() => ({}));
-const ZH_BASE = namesZh.bases ?? {};
-const ZH_VARIANT = namesZh.variants ?? {};
+const namesZh = await fetch("./names-zh.json").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
+const ZH_BASE = namesZh.bases || {};
+const ZH_VARIANT = namesZh.variants || {};
 const zhBase = (m) => ZH_BASE[m?.base] ?? m?.base ?? "";
-const zhVariant = (v) => (v ? (ZH_VARIANT[v] ?? v) : "默认");
-// 显示名：优先清单里的 display，其次「中文名（中文形态）」
-const title = (m) => {
-  if (!m) return m;
-  if (m.display) return m.display;
-  const v = m.variant ? zhVariant(m.variant) : "";
-  return v ? `${zhBase(m)}（${v}）` : zhBase(m);
-};
+const zhVariant = (v) => (v ? ZH_VARIANT[v] ?? v : "默认");
+const title = (m) => (m?.display ? m.display : (m?.variant ? `${zhBase(m)}（${zhVariant(m.variant)}）` : zhBase(m)));
 const iconUrl = (m) => (m?.icon != null ? `./icons/${m.icon}.webp` : null);
-// 侧栏按中文名排序（同一学生的不同形态保持清单里的顺序）
-const collator = new Intl.Collator("zh-Hans-CN");
-const sortedModels = [...models].sort((a, b) => collator.compare(zhBase(a), zhBase(b)));
-fillPartOptions();
-// 深链接也能用中文名：中文显示名 → 条目
-const byZhName = new Map();
-for (const m of models) {
-  const t = title(m);
-  if (t && !byZhName.has(t)) byZhName.set(t, m);
-}
 
 const cached = new Set(); // model names fully downloaded
 
 async function refreshCacheState() {
-  // 无痕模式 / 隐私设置下 Cache Storage 可能直接不可用，别让它把整个列表一起搞空
-  let urls = new Set();
-  try {
-    urls = new Set(await cachedUrls());
-  } catch (e) {
-    console.warn("Cache Storage 不可用，跳过已下载标记", e);
-  }
+  const urls = new Set(await cachedUrls());
   cached.clear();
   for (const m of models) if (urls.has(modelUrl(m))) cached.add(m.name);
   let text = `${cached.size} 个已下载`;
@@ -146,10 +99,16 @@ async function refreshCacheState() {
 // ---------- selection state ----------
 let current = null;      // model entry being shown
 let motionSrc = null;    // model entry whose animations are used (null = the model's own)
+// Models without the students' humanoid skeleton: Rio's Bot (a robot dog's bones) and Kei (Prototype) (no
+// bones at all). Their motions can't drive anyone else and nobody else's can drive them, so they never swap:
+// not as model or motion, and not in another participant's part of an interaction.
+const OWN_RIG = new Set(["Rio's Bot", "Kei (Prototype)"]);
+const canPair = (a, b) => !a || !b || a === b || (!OWN_RIG.has(a.name) && !OWN_RIG.has(b.name));
 let pickMode = "model";  // what a click in the list picks: "model", "motion" or "part:<i>" (a furniture participant)
 const partIndex = () => (pickMode.startsWith("part:") ? Number(pickMode.slice(5)) : -1);
 
 function setPickMode(mode) {
+  if (mode === "motion" && OWN_RIG.has(current?.name)) mode = "model";
   pickMode = mode;
   $("tab-model").setAttribute("aria-selected", String(mode === "model"));
   $("tab-motion").setAttribute("aria-selected", String(mode === "motion"));
@@ -225,8 +184,8 @@ function renderList() {
     list.append(li);
   }
   let group = null, lastBase = null;
-  for (const m of sortedModels) {
-    if (q && !m.name.toLowerCase().includes(q) && !title(m).toLowerCase().includes(q)) continue;
+  for (const m of models) {
+    if (q && !m.name.toLowerCase().includes(q) && !title(m).toLowerCase().includes(q) && !zhBase(m).toLowerCase().includes(q)) continue;
     if (!passesFilters(m, filters)) continue;
     if (m.mergedInto) continue; // same 3D model as another entry; its animations are merged into that one
     if (m.base !== lastBase) {
@@ -244,6 +203,11 @@ function renderList() {
     b.setAttribute("role", "option");
     b.setAttribute("aria-selected", String(selected === m && !(pickMode === "motion" && !motionSrc) && !(part && part.entry === part.orig)));
     b.dataset.name = m.name;
+    const partner = part ? part.orig : pickMode === "motion" ? current : null;
+    if (!canPair(m, partner)) {
+      b.disabled = true;
+      b.title = OWN_RIG.has(m.name) ? `${title(m)} can't swap motions with anyone` : `${title(partner)} can't swap motions with anyone`;
+    }
     let thumb;
     if (iconUrl(m)) {
       thumb = document.createElement("img");
@@ -251,7 +215,6 @@ function renderList() {
       thumb.alt = "";
       thumb.loading = "lazy";
       thumb.decoding = "async";
-      thumb.fetchPriority = "low";
     } else {
       thumb = document.createElement("span");
       thumb.textContent = zhBase(m).slice(0, 2);
@@ -274,7 +237,7 @@ function renderList() {
     }
     const meta = document.createElement("span");
     meta.className = "meta" + (cached.has(m.name) ? " cached" : "");
-    meta.textContent = cached.has(m.name) ? "已下载" : fmtMB(m.size);
+    meta.textContent = cached.has(m.name) ? "已缓存" : fmtMB(m.size);
     b.append(meta);
     group.append(b);
   }
@@ -304,37 +267,7 @@ $("list").addEventListener("click", (e) => {
   else if (pickMode === "model") load(m, motionSrc);
   else load(current ?? m, m === current ? null : m);
 });
-// 鼠标在某一行停留 500ms 才预取它的模型：点开时通常已经下载好了，快速划过则不会浪费流量
-const prefetchTimers = new Map();
-const prefetched = new Set();
-function startPrefetch(m) {
-  if (!m || cached.has(m.name) || prefetched.has(m.name) || prefetchTimers.has(m.name)) return;
-  prefetchTimers.set(m.name, setTimeout(async () => {
-    prefetchTimers.delete(m.name);
-    prefetched.add(m.name);
-    try {
-      const r = await fetch(modelUrl(m));
-      if (r.ok) await r.arrayBuffer();
-    } catch {}
-  }, 500));
-}
-function stopPrefetch(m) {
-  const t = m && prefetchTimers.get(m.name);
-  if (t) { clearTimeout(t); prefetchTimers.delete(m.name); }
-}
-$("list").addEventListener("pointerover", (e) => {
-  const b = e.target.closest("button.item");
-  if (b) startPrefetch(byName.get(b.dataset.name));
-});
-$("list").addEventListener("pointerout", (e) => {
-  const b = e.target.closest("button.item");
-  if (b) stopPrefetch(byName.get(b.dataset.name));
-});
-let renderTimer = 0;
-$("search").addEventListener("input", () => {
-  clearTimeout(renderTimer);
-  renderTimer = setTimeout(renderList, 90);
-});
+$("search").addEventListener("input", renderList);
 for (const id of [...FILTER_BOXES, "f-type-all", "f-type-student", "f-type-npc"]) $(id).addEventListener("change", () => { syncFilterUi(); renderList(); });
 // picking a size turns the shared filter on
 $("f-shared-size").addEventListener("change", () => { $("f-shared").checked = true; syncFilterUi(); renderList(); });
@@ -376,10 +309,8 @@ $("reset-motion").addEventListener("click", () => load(current, null));
 
 // ---------- three.js scene ----------
 const canvas = $("canvas");
-// 手机 GPU 顶不住 2 倍像素比，限制到 1.5 能少画不少像素、首帧也快一点
-const TOUCHY = (() => { try { return matchMedia("(pointer: coarse)").matches; } catch { return false; } })();
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: !TOUCHY, preserveDrawingBuffer: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, TOUCHY ? 1.5 : 2));
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -395,7 +326,7 @@ scene.background = new THREE.Color($("bg").value);
 const PROPS_KEY = "ba-viewer-props";
 try {
   const saved = localStorage.getItem(PROPS_KEY);
-  if (["all", "noacc", "none"].includes(saved)) $("props").value = saved;
+  if (["all", "noacc", "nofurn", "none"].includes(saved)) $("props").value = saved;
 } catch {}
 // Keep camera: switching to another student leaves the view as it is (only the first model is framed)
 const KEEP_CAM_KEY = "ba-viewer-keep-camera";
@@ -447,6 +378,19 @@ ground.rotation.x = -Math.PI / 2;
 ground.receiveShadow = true;
 scene.add(ground);
 
+// Shadows: the sun's shadow map, cast on the ground plane and on furniture. Off: no shadow pass at all.
+// (Exports have their own Ground shadow option.)
+const SHADOWS_KEY = "ba-viewer-shadows";
+function applyShadows() {
+  sun.castShadow = ground.visible = $("shadows").checked;
+}
+try { if (localStorage.getItem(SHADOWS_KEY) === "0") $("shadows").checked = false; } catch {}
+applyShadows();
+$("shadows").addEventListener("change", (e) => {
+  applyShadows();
+  try { e.target.checked ? localStorage.removeItem(SHADOWS_KEY) : localStorage.setItem(SHADOWS_KEY, "0"); } catch {}
+});
+
 const gradientMap = new THREE.DataTexture(new Uint8Array([110, 185, 255]), 3, 1, THREE.RedFormat);
 gradientMap.minFilter = gradientMap.magFilter = THREE.NearestFilter;
 gradientMap.needsUpdate = true;
@@ -464,231 +408,60 @@ outlineMaterial.onBeforeCompile = (shader) => {
       if (dot(cN, cN) > 1e-8) gl_Position.xy += normalize(cN) * (2.0 * uWidth / uRes) * gl_Position.w;`);
 };
 
+// The main view: the stage, minus the animation previews panel on its right while that's open (on narrow screens
+// the panel covers the stage instead). The canvas always covers the whole stage; the main view is its left part.
+function mainSize() {
+  const stage = $("stage");
+  const w = stage.clientWidth, h = stage.clientHeight;
+  const side = previewsOpen() && !narrowStage() ? $("previews").offsetWidth : 0;
+  return { w: Math.max(1, w - side), h: Math.max(1, h) };
+}
+const narrowStage = () => matchMedia("(max-width: 720px)").matches;
+const previewsOpen = () => !$("previews").classList.contains("hidden");
 function resize() {
-  const { clientWidth: w, clientHeight: h } = $("stage");
+  const { clientWidth: sw, clientHeight: sh } = $("stage");
+  const { w, h } = mainSize();
   const panel = $("controls");
   const ph = panel.offsetHeight ? panel.offsetHeight + 12 : 0; // 0 while hidden
   camera.setViewOffset(w, h, 0, Math.round(ph / 2), w, h);
-  renderer.setSize(w, h, false);
+  renderer.setSize(sw, sh, false);
   camera.aspect = w / Math.max(h, 1);
   camera.updateProjectionMatrix();
   const pr = renderer.getPixelRatio();
   outlineUniforms.uRes.value.set(w * pr, h * pr);
   outlineUniforms.uWidth.value = 1.3 * pr;
+  $("stage").style.setProperty("--previews-w", `${sw - w}px`);
+  previewsDirty = true;
 }
+let previewsDirty = true; // the previews panel needs a full repaint
 const ro = new ResizeObserver(resize);
 ro.observe($("stage"));
 ro.observe($("controls"));
+ro.observe($("previews"));
 resize();
 
 // ---------- downloading ----------
 let abortCtl = null;
-// Cache Storage 在无痕窗口 / 禁用了站点数据的浏览器里会直接抛错，
-// 这时退化成「每次都联网」，不要因此把下载整个弄失败。
-async function safeCacheGet(url) {
-  try { return await cacheGet(url); } catch { return undefined; }
-}
-async function safeCachePut(url, blob) {
-  try { await cachePut(url, blob); } catch (e) { console.warn("写入浏览器缓存失败，本次仍可正常使用", e); }
-}
-// 浏览器端多连接分段下载：GitHub 对单条连接限速很死（实测 15–40 KB/s），
-// 但支持 Range，切成小块并行拉能把总速度抬上去（实测 8 条约 130 KB/s、16 条约 340 KB/s）。
-const PAR_CHUNK = 64 * 1024;
-const PAR_WORKERS = 16;
-// 每条候选线路最多同时用几条连接：单站连接太多反而容易被掐，两个站加起来 ≈ 16 条。
-const HOST_CONN = 8;
-
-async function probeRange(url, signal) {
-  const ctl = new AbortController();
-  const onAbort = () => ctl.abort();
-  signal?.addEventListener("abort", onAbort, { once: true });
-  const timer = setTimeout(() => ctl.abort(), 8000);
-  const t0 = performance.now();
-  try {
-    // 注意：跨域时 content-range / accept-ranges 读不到（不在 CORS 暴露头里），
-    // 只能靠状态码 206 判断这条线路支不支持分段，文件大小从 models.json 拿。
-    const res = await fetch(url, { headers: { range: "bytes=0-0" }, signal: ctl.signal });
-    const ms = performance.now() - t0;
-    const ranged = res.status === 206;
-    try { res.body?.cancel?.(); } catch {}
-    return ranged ? { url, ms } : null;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener("abort", onAbort);
-  }
-}
-
-async function parallelFetch({ urls, total, onProgress, signal }) {
-  if (!total || total < 512 * 1024) return null;
-  const probes = (await Promise.all(urls.map((u) => probeRange(u, signal)))).filter(Boolean);
-  if (!probes.length) return null;
-  // 按探测耗时排，最快的两个站点一起用（单站限速，双站能把总带宽叠起来）。
-  probes.sort((a, b) => a.ms - b.ms);
-  const fast = probes.slice(0, 2);
-  const hostOf = (i) => fast[i % fast.length] ?? fast[0];
-  const mirrors = probes.map((p) => p.url);
-
-  const buf = new Uint8Array(total);
-  const count = Math.ceil(total / PAR_CHUNK);
-  let next = 0;
-  let got = 0;
-
-  const worker = async (offset) => {
-    for (;;) {
-      if (signal?.aborted) throw new DOMException("已取消", "AbortError");
-      const i = next++;
-      if (i >= count) return;
-      const start = i * PAR_CHUNK;
-      const end = Math.min(total - 1, start + PAR_CHUNK - 1);
-      let done = false;
-      let lastErr = null;
-      let off = start;
-      const first = hostOf(i + offset).url;
-      for (let a = 0; a < mirrors.length * 3 && !done; a++) {
-        const target = a === 0 ? first : mirrors[(offset + a) % mirrors.length];
-        try {
-          // GitHub 偶尔会把一个分片提前截断，所以从已收到的位置续传，只补剩下的部分。
-          let guard = 0;
-          while (off <= end) {
-            if (guard++ > 4) throw new Error("分片反复截断");
-            const res = await fetch(target, {
-              headers: { range: `bytes=${off}-${end}` },
-              signal,
-              priority: "high",
-            });
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            const reader = res.body.getReader();
-            for (;;) {
-              const { done: end_, value } = await reader.read();
-              if (end_) break;
-              buf.set(value, off);
-              off += value.length;
-              got += value.length;
-              onProgress?.(got, total);
-            }
-            if (off <= end) await new Promise((r) => setTimeout(r, 250));
-          }
-          done = true;
-        } catch (e) {
-          if (signal?.aborted) throw e;
-          lastErr = e;
-          await new Promise((r) => setTimeout(r, 300));
-        }
-      }
-      if (!done) throw lastErr ?? new Error("分段下载失败");
-    }
-  };
-
-  await Promise.all(Array.from({ length: Math.min(PAR_WORKERS, count) }, (_, k) => worker(k)));
-  return new Blob([buf], { type: "model/gltf-binary" });
-}
-
 async function download(m, onProgress, signal) {
   const url = modelUrl(m);
-  const hit = await safeCacheGet(url);
+  const hit = await cacheGet(url);
   if (hit) return hit.arrayBuffer();
   requestPersist();
-
-  // 把整条响应读完；4 秒才拿到不到 120KB 就判定这条线路太慢，换下一个镜像
-  // （最后一个候选加 patient：再慢也读完，免得全都不达标时报错）
-  const readAll = async (res, patient) => {
-    const total = Number(res.headers.get("content-length")) || m.size;
-    const reader = res.body.getReader();
-    const chunks = [];
-    let got = 0;
-    const started = performance.now();
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value);
-      got += value.length;
-      onProgress?.(got, total);
-      const secs = (performance.now() - started) / 1000;
-      if (!patient && secs > 4 && got < 120 * 1024 && total > 400 * 1024) {
-        try { await reader.cancel(); } catch {}
-        const slow = new Error("线路太慢，换镜像");
-        slow.slow = true;
-        throw slow;
-      }
-    }
-    return new Blob(chunks, { type: "model/gltf-binary" });
-  };
-
-  // 12 秒还没收到响应头就算这条线路不通，换下一个（首字节之后的传输不再计时）
-  const fetchFirstByte = (target, ms = 12000) => {
-    const ctl = new AbortController();
-    const onAbort = () => ctl.abort();
-    signal?.addEventListener("abort", onAbort, { once: true });
-    const timer = setTimeout(() => ctl.abort(), ms);
-    return fetch(target, { signal: ctl.signal, priority: "high" }).finally(() => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-    });
-  };
-
-  // 单个地址：失败（断网抖动 / 连接被重置）重试一次；HTTP 错误与「太慢」不重试
-  // 额外校验：镜像有时回 200 但内容是几字节的错误文本，或下载被截断 —— 这两种都当成失败换下一条线路
-  const looksWhole = (b) => {
-    if (!b || b.size < 12) return false;
-    if (m.size && b.size !== m.size) return false;
-    return true;
-  };
-  const attempt = async (target, patient = false) => {
-    let lastErr = null;
-    for (let i = 0; i < 2; i++) {
-      if (signal?.aborted) throw new DOMException("已取消", "AbortError");
-      try {
-        const res = await fetchFirstByte(target);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const b = await readAll(res, patient);
-        if (!looksWhole(b)) throw new Error(`内容不完整（${b.size} 字节）`);
-        return b;
-      } catch (e) {
-        if (signal?.aborted) throw e;
-        lastErr = e;
-        if (e.slow || e.message.startsWith("HTTP ") || e.name === "AbortError") break;
-        await new Promise((r) => setTimeout(r, 600));
-      }
-    }
-    throw lastErr;
-  };
-
-  let blob = null;
-  // ① 本地 /m/ 代理（本机版）；② 同源自带的 models/（常用学生随站点一起发布，任何网络都能拿）；
-  // ③ 直连 GitHub + 镜像。
-  const bundled = new URL(`./models/${encodeURIComponent(m.file)}`, import.meta.url).href;
-  for (const target of [url, bundled]) {
-    try {
-      blob = await attempt(target);
-      break;
-    } catch (e) {
-      if (signal?.aborted) throw e;
-    }
+  const res = await fetch(url, { signal });
+  if (!res.ok) throw new Error(`GitHub returned HTTP ${res.status}`);
+  const total = Number(res.headers.get("content-length")) || m.size;
+  const reader = res.body.getReader();
+  const chunks = [];
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    got += value.length;
+    onProgress?.(got, total);
   }
-  if (!blob) {
-    const targets = mirrorList(m.file);
-    // 直连 GitHub 单条连接只有几十 KB/s，先试多连接分段（快好几倍），不行再退回单流
-    try {
-      blob = await parallelFetch({ urls: targets, total: m.size, onProgress, signal });
-    } catch (e) {
-      if (signal?.aborted) throw e;
-    }
-    let lastErr = null;
-    for (let i = 0; !blob && i < targets.length; i++) {
-      if (signal?.aborted) throw new DOMException("已取消", "AbortError");
-      try {
-        blob = await attempt(targets[i], i === targets.length - 1);
-        break;
-      } catch (e) {
-        lastErr = e;
-      }
-    }
-    if (!blob) throw lastErr ?? new Error("模型下载失败");
-  }
-  // 写入 Cache Storage 只是为了下次秒开，不能让它挡住这次加载（某些浏览器/隐私模式下 put 会一直挂住）
-  void safeCachePut(url, blob).catch(() => {});
+  const blob = new Blob(chunks, { type: "model/gltf-binary" });
+  await cachePut(url, blob);
   cached.add(m.name);
   return blob.arrayBuffer();
 }
@@ -703,7 +476,12 @@ function isProp(o) {
   const mats = [o.material].flat().map((m) => m?.name ?? "").join(" ");
   if (MOUTH.test(o.name) || /halo/i.test(o.name)) return false;
   if (PROP_NAME.test(o.name) && !/body|face|hair/i.test(o.name)) return true;
-  return !BODY_NAME.test(o.name + " " + mats);
+  if (BODY_NAME.test(o.name + " " + mats)) return false;
+  // a whole character mesh named only "<Name>_Mesh" (Masked Kyogeki): the material name follows the mesh name above,
+  // so "_Mesh" isn't at the end there. Props named "..._Mesh" (Tsumugi's guitar, Iroha (Swimsuit)'s suitcase) never
+  // move with the head, so only a mesh skinned to the head counts as body.
+  if (/_mesh$/i.test(o.name) && o.isSkinnedMesh && bonesUsedBy(o).some((b) => /head$/i.test(b.name))) return false;
+  return true;
 }
 
 // Some meshes have triangles wound against their own vertex normals (e.g. much of Saori (Dress)'s skirt).
@@ -797,6 +575,13 @@ function makePuppet(gltf, entry) {
     const faceDetail = src.alphaTest > 0 || src.transparent || /eye|mouth|brow|halo/i.test(src.name + " " + o.name);
     if (!faceDetail) p.outlines.push(addOutline(o, src, mxPart));
   }
+  // A model made of nothing but "props" (Rio's Bot's one mesh, UnderCover_InteractionObject_RiosBot; the Genbu Store
+  // and Genryumon mobs, whose bodies are named Cook_GenbuStore_AR etc.): its biggest mesh is the character itself.
+  // Keep that in framing and don't hide it with Props: None or in a motion swap; its weapons stay props.
+  if (p.props.length && meshes.every((o) => p.props.includes(o) || MOUTH.test(o.name) || underHalo(o) || o.userData.isOutline)) {
+    const body = p.props.reduce((a, b) => (b.geometry.attributes.position.count > a.geometry.attributes.position.count ? b : a));
+    p.props.splice(p.props.indexOf(body), 1);
+  }
   // Several mouth sets: each belongs to the body skinned to the same skeleton. The set on the shown body is the
   // main one (mouth menu, motion swap); the others follow the animation too and are hidden with their body.
   p.mouthExtras = [];
@@ -830,6 +615,29 @@ function makePuppet(gltf, entry) {
       for (let a = b; a?.isBone && !isBodyBone(a); a = a.parent) targets.add(a.name);
     }
     p.optional.push({ mesh: o, targets });
+  }
+  // A prop with bones of its own that a clip doesn't animate sits wherever the file left it: Otogi's bag, bullets
+  // and drone on the floor in her Enemy_* clips, Saki's book at her feet in her battle clips, Niko's lunchbox by her
+  // head in her Appear clip. Those clips weren't made with the prop, so it becomes optional too and shows only in
+  // clips that move one of its own bones. (Props with no bones of their own, like most weapons, are left alone.)
+  // Accessories made from a prop (the strap part of Otogi's bag) go with it; parts cut from a body mesh don't.
+  const looseParts = [...p.props, ...p.accessories.filter((o) => o.userData.fromProp)];
+  const bodyBones = new Set();
+  for (const o of meshes) {
+    if (o.isSkinnedMesh && !looseParts.includes(o) && !MOUTH.test(o.name) && !o.userData.isOutline) for (const b of bonesUsedBy(o)) bodyBones.add(b);
+  }
+  const trunk = new Set(); // body bones and everything above them (Bip001, bone_root, ...): every clip moves these
+  for (const b of bodyBones) for (let a = b; a && a !== root && !trunk.has(a); a = a.parent) trunk.add(a);
+  const already = new Set(p.optional.map((x) => x.mesh));
+  for (const o of looseParts) {
+    if (already.has(o) || o.userData.alternate) continue;
+    const targets = new Set();
+    for (const start of o.isSkinnedMesh ? bonesUsedBy(o) : [o]) {
+      for (let a = start; a && a !== root && !trunk.has(a); a = a.parent) if (a.name) targets.add(a.name);
+    }
+    if (!targets.size) continue;
+    const used = p.clips.filter((c) => { const n = nodesOf(c); for (const t of targets) if (n.has(t)) return true; return false; }).length;
+    if (used > 0 && used < p.clips.length) p.optional.push({ mesh: o, targets });
   }
   p.squash = meshes.map(squashSwitch).filter(Boolean);
   p.switchParts = buildSwitchParts(root, meshes);
@@ -1177,12 +985,16 @@ const ACCESSORY_BONES = {
 };
 function splitAccessories(o, equipmentOnly = false, extra = null) {
   if (!o.isSkinnedMesh) return null;
-  // clothing can also hang off the root (dress panels, coats, scarves, shoes): never treat it as an accessory
-  const CLOTHING = /dress|coat|scarf|shoe|skirt|cloth|cape|ribbon|tail|sleeve|hair|hood|collar|tie/i;
+  // clothing can also hang off the root (dress panels, coats, scarves, shoes): never treat it as an accessory.
+  // bone_Hand_L/R_Acc_01 carry wrist wear (Seia (Swimsuit)'s sleeves, Kasumi's and Ibuki's cuffs).
+  const CLOTHING = /dress|coat|scarf|shoe|skirt|cloth|cape|ribbon|tail|sleeve|hair|hood|collar|tie|hand_[lr]_acc/i;
   // equipment worn on the body: bags/backpacks, a back rig like Arisu (Battle)'s gear (wings, cannons),
   // or Himari's wheelchair (bone_wheelchair, bone_wheel_L/R)
-  const EQUIPMENT = /gearbody|backpack|bag|jetpack|wheel/i;
-  const equipmentBone = (n) => EQUIPMENT.test(n) || !!extra?.test(n);
+  const EQUIPMENT = /gearbody|backpack|bag|jetpack|wheelchair/i;
+  // wheels go with the equipment in the same mesh (Himari's wheelchair, Niko (Field)'s trolley bag); anywhere
+  // else they belong to the prop they're on (Seia (Swimsuit)'s car, Shiroko (Riding)'s bike, Saya (Casual)'s skateboard)
+  const wheeled = bonesUsedBy(o).some((b) => { for (let a = b; a?.isBone; a = a.parent) if (EQUIPMENT.test(a.name) || extra?.test(a.name)) return true; return false; });
+  const equipmentBone = (n) => EQUIPMENT.test(n) || !!extra?.test(n) || (wheeled && /wheel/i.test(n));
   const isEquipment = (b) => { for (let a = b; a?.isBone; a = a.parent) if (equipmentBone(a.name)) return true; return false; };
   const detached = o.skeleton.bones.map((b) => {
     if (equipmentOnly) return isEquipment(b);
@@ -1248,25 +1060,25 @@ function nodesOf(clip) {
 function applyOptionalProps() {
   const d = driver();
   if (!d) return;
-  propsFor(d, model, swap, $("props").value, action?.getClip());
-  // 借了别人的枪械时，模型自带的那把保持隐藏（道具选项不该把它放出来）
-  if (model && partChoice("gun")) for (const o of model.ownWeapons ?? []) o.visible = false;
+  propsFor(d, model, swap, propsMode(), action?.getClip());
 }
 // d = the puppet playing the clip, model = the one shown (the same without a swap)
 function propsFor(d, model, swap, mode, clip) {
   const nodes = clip ? nodesOf(clip) : new Set();
   const optional = new Set(d.optional.map((x) => x.mesh));
+  const unused = new Set(); // optional parts the playing clip doesn't move
   for (const o of d.props) if (!optional.has(o)) o.visible = mode !== "none" && !o.userData.switchHidden;
   for (const { mesh, targets } of d.optional) {
     const allowed = (!swap || d.props.includes(mesh)) && !(mode === "none" && d.props.includes(mesh));
     let hit = false;
     for (const n of targets) if (nodes.has(n)) { hit = true; break; }
+    if (!hit) unused.add(mesh);
     mesh.visible = allowed && hit && !mesh.userData.switchHidden;
   }
   // the other student's motion can't hold the model's props, so prop-made accessories go with them;
   // the motion student's own prop-made accessories (Serina (Christmas)'s gift bag) come with its props
-  for (const o of model.accessories) o.visible = mode === "all" && !o.userData.switchHidden && !(swap && o.userData.fromProp);
-  if (swap) for (const o of swap.donor.accessories) o.visible = mode === "all" && !!o.userData.fromProp && !o.userData.switchHidden;
+  for (const o of model.accessories) o.visible = mode === "all" && !o.userData.switchHidden && !(swap && o.userData.fromProp) && !unused.has(o);
+  if (swap) for (const o of swap.donor.accessories) o.visible = mode === "all" && !!o.userData.fromProp && !o.userData.switchHidden && !unused.has(o);
 }
 
 // Eye bones (eyelids, eye shapes): their movement is mapped through head space and scaled by eye size.
@@ -1392,6 +1204,62 @@ function positionBasis(tr, sr, tRefW, sRefW, scale) {
   return new THREE.Matrix3().setFromMatrix4(m);
 }
 
+// Some actors enter or leave by collapsing their entire body while a separate prop stays on stage.
+// Require a single tagged group containing the face and body. A live face or a second costume
+// outside that group means we can't infer that the actor left (Miku's retreat, Tsukuyo's tree).
+function actorExitParts(donor) {
+  const parts = donor.toonables.filter((m) => !MOUTH.test(m.name) && !donor.haloMeshes.includes(m)
+    && !donor.props.includes(m) && !m.userData.fromProp && !m.userData.source);
+  const body = parts.find((m) => /_Body\d*$/i.test(m.userData.origMat.name));
+  if (!body || !parts.some((m) => /_Face\d*$/i.test(m.userData.origMat.name))) return [];
+  let group = body;
+  while (group && !Object.keys(group.userData).some((k) => /^switch\d+$/.test(k) && group.userData[k] === true)) group = group.parent;
+  if (!group || !parts.every((m) => (m === group || isUnder(m, group)) && isCollapseSwitch(m))) return [];
+  const joints = new Set(bonesUsedBy(body).map((b) => normName(b.name)));
+  return ["pelvis", "lhand", "rhand", "lfoot", "rfoot"].every((n) => joints.has("bip001" + n)) ? parts : [];
+}
+
+// Only follow an authored change of state in this clip. A default hidden mesh or a static
+// outfit switch does not tell us to hide the student borrowing the motion.
+function drivesActorExit(clip, parts) {
+  const switched = new Set();
+  for (const track of clip.tracks) {
+    if (!track.name.endsWith(".morphTargetInfluences")) continue;
+    const { nodeName } = THREE.PropertyBinding.parseTrackName(track.name);
+    if (!parts.some((m) => m.name === nodeName)) continue;
+    const sample = track.createInterpolant();
+    let open = false, closed = false;
+    for (const t of track.times) {
+      const w = sample.evaluate(t)[0];
+      open ||= w <= 0.001;
+      closed ||= w >= 0.999999;
+      if (open && closed) { switched.add(nodeName); break; }
+    }
+  }
+  return parts.every((m) => switched.has(m.name));
+}
+
+function setActorOffstage(exit, offstage) {
+  if (!exit || exit.offstage === offstage) return;
+  exit.offstage = offstage;
+  // Keep ordinary visibility rules (selected outfit, mouth and outline) independent of the cue.
+  for (const [mesh, mask] of exit.layers) mesh.layers.mask = offstage ? 0 : mask;
+}
+
+// Only chains attached directly to the head or trunk. Hair tails, earrings and prop bones
+// can have similar names but should still follow the normal swap rules.
+const EAR_JOINT = /^bone(?:(?:cat|mouse|bunny|rabbit)?ear[lr]\d*|[lr]ear\d*|(?:bunny|rabbit)ear)$/;
+const TAIL_JOINT = /^(?:bone(?:hip|bunny)?tail|bip001tail|tailbone)(?:[lr]?\d*|end)$/;
+function isEarOrTail(bone, model) {
+  const name = normName(bone.name);
+  const chain = EAR_JOINT.test(name) ? EAR_JOINT : TAIL_JOINT;
+  if (!chain.test(name)) return false;
+  let anchor = bone.parent;
+  while (anchor?.isBone && chain.test(normName(anchor.name))) anchor = anchor.parent;
+  if (!anchor?.isBone) return false;
+  return chain === EAR_JOINT ? anchor === model.head : anchor === model.hips || /^bip001spine\d*$/.test(normName(anchor.name));
+}
+
 function bindSwap(model, donor) {
   const ratio = model.height / donor.height;
   const headW = [model.head && model.rest.get(model.head).w, donor.head && donor.rest.get(donor.head).w];
@@ -1417,19 +1285,9 @@ function bindSwap(model, donor) {
     order.push(entry);
   });
 
-  // The model's own idle drives anything the donor has no bone for (unique hair, tails, accessories).
-  const matched = new Set(order.filter((m) => m.src).map((m) => m.t.name));
   const idle = ["Cafe_Idle", "Normal_Idle", "Formation_Idle"].map((n) => model.clips.find((c) => c.name === n)).find(Boolean)
     ?? model.clips[0];
-  let idleClip = null;
-  if (idle) {
-    const tracks = idle.tracks.filter((t) => {
-      const { nodeName, propertyName } = THREE.PropertyBinding.parseTrackName(t.name);
-      return propertyName !== "morphTargetInfluences" && !matched.has(nodeName);
-    });
-    idleClip = new THREE.AnimationClip("__idle", idle.duration, tracks);
-    model.mixer.clipAction(idleClip).play();
-  }
+  const sharedTraits = order.filter((m) => m.src && idle && nodesOf(idle).has(m.t.name) && isEarOrTail(m.t, model));
 
   // Props: hide the model's, show only the donor's props (the donor's body stays hidden).
   for (const o of model.props) o.visible = false;
@@ -1464,7 +1322,48 @@ function bindSwap(model, donor) {
     }
   }
   const lids = buildLids(model, donor);
-  return { donor, ratio, order, idleClip, mouths, lids };
+  const parts = actorExitParts(donor);
+  let exit = null;
+  if (parts.length) {
+    const layers = new Map();
+    for (const mesh of [...model.toonables, ...mouths.map((m) => m.mesh)]) {
+      if (model.haloMeshes.includes(mesh) || model.props.includes(mesh)) continue;
+      layers.set(mesh, mesh.layers.mask);
+      for (const line of mesh.children) if (line.userData.isOutline) layers.set(line, line.layers.mask);
+    }
+    exit = { parts, layers, clip: null, driven: false, offstage: false };
+  }
+  return { donor, ratio, order, idle, idleClip: null, sharedTraits, mouths, lids, exit };
+}
+
+// Keep the model's idle for unmatched bones, and for shared ear/tail joints that this
+// particular donor clip doesn't key. Even a single authored hold belongs to the donor.
+function setSwapIdle(model, swap, clip) {
+  if (!swap.idle) return;
+  const driven = clip && nodesOf(clip);
+  let changed = !swap.idleClip;
+  for (const m of swap.sharedTraits) {
+    const ownIdle = !!clip && !driven.has(m.src.name);
+    if (ownIdle !== m.ownIdle) changed = true;
+    m.ownIdle = ownIdle;
+  }
+  if (!changed) return;
+  let time = 0;
+  if (swap.idleClip) {
+    time = model.mixer.existingAction(swap.idleClip).time;
+    model.mixer.uncacheClip(swap.idleClip);
+  }
+  // A previous donor clip may have posed channels the model's idle never writes.
+  for (const m of swap.sharedTraits) if (m.ownIdle) {
+    m.t.position.copy(m.tr.p); m.t.quaternion.copy(m.tr.q); m.t.scale.copy(m.tr.s);
+  }
+  const matched = new Set(swap.order.filter((m) => m.src && !m.ownIdle).map((m) => m.t.name));
+  const tracks = swap.idle.tracks.filter((t) => {
+    const { nodeName, propertyName } = THREE.PropertyBinding.parseTrackName(t.name);
+    return propertyName !== "morphTargetInfluences" && !matched.has(nodeName);
+  });
+  swap.idleClip = new THREE.AnimationClip("__idle", swap.idle.duration, tracks);
+  model.mixer.clipAction(swap.idleClip).play().time = time;
 }
 
 // ---------- eyelids ----------
@@ -1604,6 +1503,7 @@ function applyLids(swap) {
 
 function unbindSwap(model, swap) {
   if (!swap) return;
+  setActorOffstage(swap.exit, false);
   for (const [mesh, weight] of model.switchDefaults) mesh.morphTargetInfluences[0] = weight;
   for (const { obj, parent } of swap.donor.haloRoots) if (obj.parent !== parent) parent.add(obj);
   if (swap.idleClip) { model.mixer.uncacheAction(swap.idleClip); model.mixer.uncacheClip(swap.idleClip); }
@@ -1621,8 +1521,16 @@ function unbindSwap(model, swap) {
 }
 
 const _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _v = new THREE.Vector3();
-function applySwap(model, swap) {
+function applySwap(model, swap, clip) {
   const { donor, ratio, order } = swap;
+  const exit = swap.exit;
+  if (exit) {
+    if (exit.clip !== clip) {
+      exit.clip = clip;
+      exit.driven = !!clip && drivesActorExit(clip, exit.parts);
+    }
+    setActorOffstage(exit, exit.driven && exit.parts.every((m) => m.morphTargetInfluences[0] >= 0.999999));
+  }
   donor.root.updateMatrixWorld(true);
   model.root.updateMatrixWorld(true);
   const wq = new Map();
@@ -1630,7 +1538,7 @@ function applySwap(model, swap) {
     const t = m.t;
     let parentWQ = wq.get(t.parent);
     if (!parentWQ) { parentWQ = t.parent.getWorldQuaternion(new THREE.Quaternion()); wq.set(t.parent, parentWQ); }
-    if (!m.src) { wq.set(t, parentWQ.clone().multiply(t.quaternion)); continue; }
+    if (!m.src || m.ownIdle) { wq.set(t, parentWQ.clone().multiply(t.quaternion)); continue; }
     // rotation: donor's world-space change from rest, applied to the model's rest orientation
     const w = m.src.getWorldQuaternion(new THREE.Quaternion()).multiply(m.delta);
     wq.set(t, w);
@@ -1793,6 +1701,12 @@ async function load(modelEntry, motionEntry, wantAnim) {
     wantAnim = undefined;
   }
   if (motionEntry === modelEntry) motionEntry = null;
+  if (!canPair(modelEntry, motionEntry)) {
+    // e.g. picking Rio's Bot as the model while another student's motion (or interaction part) is in use
+    motionEntry = null;
+    keepCafe = null;
+    wantAnim = undefined;
+  }
   wantAnim ??= action?.getClip().name;
   const token = ++loadToken;
   abortCtl?.abort();
@@ -1831,7 +1745,7 @@ async function load(modelEntry, motionEntry, wantAnim) {
     if (model) unbindSwap(model, swap);
     swap = null;
     action = null;
-    if (newModel) { disposePuppet(model); model = newModel; scene.add(model.root); model.needsFraming = true; model.ownWeapons = collectOwnWeapons(model.root); }
+    if (newModel) { disposePuppet(model); model = newModel; scene.add(model.root); model.needsFraming = true; }
     else model.mixer.stopAllAction();
     const donor = motionEntry ? (keepDonor ? oldDonor : newDonor) : null;
     if (oldDonor && oldDonor !== donor) disposePuppet(oldDonor);
@@ -1840,9 +1754,7 @@ async function load(modelEntry, motionEntry, wantAnim) {
     $("controls").classList.remove("hidden");
     setupMouthMenu();
     syncHaloOptions();
-    resetPartsForNewModel();
     applyLook();
-    applyPartOverrides(); // 模型换好之后立刻按当前下拉重算一次枪械/光环
     setClips(wantAnim);
     syncCafeOptions();
     $("retarget-note").classList.add("hidden");
@@ -1861,11 +1773,12 @@ async function load(modelEntry, motionEntry, wantAnim) {
 function setClips(wantAnim) {
   const clips = driver().clips;
   const sel = $("anim");
-  sel.replaceChildren(...clips.map((c) => new Option(zhClip(c.name, furnitureZh), c.name)));
+  sel.replaceChildren(...clips.map((c) => new Option(c.name, c.name)));
   if (!clips.length) sel.append(new Option("没有动画", ""));
   sel.disabled = !clips.length;
   const pick = [wantAnim, "Cafe_Idle", "Normal_Idle", "Formation_Idle"].find((n) => n && clips.some((c) => c.name === n));
   playClip(pick ?? clips[0]?.name);
+  rebuildPreviews();
   if (model.needsFraming) {
     if (!framedOnce || !$("keep-cam").checked) frameModel();
     framedOnce = true;
@@ -1891,6 +1804,9 @@ function updateChips() {
   setChip("chip-motion", motionSrc ?? current, motionSrc ? title(motionSrc) : "自身动作");
   $("reset-motion").classList.toggle("hidden", !motionSrc);
   $("swap-pair").disabled = !motionSrc;
+  const fixed = OWN_RIG.has(current?.name);
+  $("chip-motion").disabled = $("tab-motion").disabled = fixed;
+  $("chip-motion").title = fixed ? `${title(current)} can't swap motions with anyone` : "Change motion source";
 }
 
 function syncMxUi() {
@@ -1923,36 +1839,18 @@ function applyLook() {
   if (swap) hideCollapsedOutlines(swap.donor);
   for (const p of cafeLook().puppets) hideCollapsedOutlines(p);
   applyHalo();
-  applyPartOverrides();
 }
 
 // Halo: the model's own, the motion student's (moved onto the model's head), or none.
-function applyHalo() {
-  haloFor(model, swap, $("halo").value);
-  // 「光环来源」选了别的学生（或隐藏）时，模型自带的那个一律让位
-  const pick = partChoice("halo");
-  if (pick && model) for (const h of model.haloMeshes ?? []) h.visible = false;
-}
-// 换父节点但保持世界变换不变（否则遇到父级带缩放的骨骼，光环会被放大/缩小成巨型圆环）
-function reparentKeepWorld(obj, newParent) {
-  if (obj.parent === newParent) return;
-  obj.updateWorldMatrix(true, false);
-  const world = obj.matrixWorld.clone();
-  newParent.updateWorldMatrix(true, false);
-  newParent.add(obj);
-  const local = new THREE.Matrix4().copy(newParent.matrixWorld).invert().multiply(world);
-  local.decompose(obj.position, obj.quaternion, obj.scale);
-  obj.updateMatrix();
-}
-
+function applyHalo() { haloFor(model, swap, $("halo").value); }
 function haloFor(model, swap, mode) {
   const borrowed = !!(swap && mode === "motion" && model.head);
   for (const h of model.haloMeshes) h.visible = mode === "model" || (mode === "motion" && !borrowed);
   if (!swap) return;
   for (const { obj, parent } of swap.donor.haloRoots) {
     const target = borrowed && obj.parent === parent && parent?.isBone && /head/i.test(parent.name) ? model.head : parent;
-    if (borrowed && target === model.head) reparentKeepWorld(obj, model.head); // 保持原来的大小和相对位置
-    else if (!borrowed && obj.parent !== parent) reparentKeepWorld(obj, parent);
+    if (borrowed && target === model.head) model.head.add(obj); // keeps its head-relative offset & animation
+    else if (!borrowed && obj.parent !== parent) parent.add(obj);
   }
   for (const h of swap.donor.haloMeshes) h.visible = borrowed && h.parent !== null && isUnder(h, model.root);
 }
@@ -1962,264 +1860,27 @@ function syncHaloOptions() {
   opt.textContent = swap ? `来自 ${title(swap.donor.entry)}` : "来自动作";
 }
 
-// ---------- 枪械 / 光环互换 ----------
-// 借别的学生的部件挂到自己身上，和「动作来源」无关。
-// 枪械在 GLB 里是绑到 Bip001_Weapon 骨骼上的蒙皮网格：先把顶点按当前姿势烘成静态网格，
-// 再按「源武器骨 → 源武器网格」的相对变换挂到目标学生的 Bip001_Weapon 骨骼上，手臂一动它就跟着动。
-// 光环是挂在 HaloRoot 下的普通网格，克隆后按相对 HaloRoot 的变换挂到目标学生的 HaloRoot 上。
-const PART_SEL = { gun: "gun-src", halo: "halo-src" };
-const partPuppets = new Map();       // file -> Promise<puppet>
-const partClones = { gun: [], halo: [] };
-const partApplied = { gun: "", halo: "" };
-const partToken = { gun: 0, halo: 0 };
-
-function partChoice(key) {
-  const sel = $(PART_SEL[key]);
-  const v = sel?.value ?? "";
-  if (!v) return null;
-  if (v === "off") return "off";
-  return byName.get(v) ?? null;
-}
-
-function fillPartOptions() {
-  // 注意：这个函数在模型清单就绪时就会被调用，早于下面 PART_SEL 的声明，
-  // 所以这里直接用元素 id，不能引用后声明的常量（否则会踩暂时性死区）。
-  for (const [key, id] of [["gun", "gun-src"], ["halo", "halo-src"]]) {
-    const sel = $(id);
-    if (!sel) continue;
-    const keep = sel.value;
-    const head = key === "gun"
-      ? [new Option("模型自带", ""), new Option("隐藏", "off")]
-      : [new Option("跟随上面的光环设置", ""), new Option("隐藏", "off")];
-    sel.replaceChildren(...head, ...sortedModels.map((m) => new Option(title(m), m.name)));
-    sel.value = [...sel.options].some((o) => o.value === keep) ? keep : "";
-  }
-}
-
-async function partPuppet(entry) {
-  let job = partPuppets.get(entry.file);
-  if (!job) {
-    job = parseModel(entry, undefined, null).then((gltf) => makePuppet(gltf, entry));
-    partPuppets.set(entry.file, job);
-  }
-  return job;
-}
-
-function meshesNamed(root, re) {
-  const out = [];
-  root.traverse((o) => { if (o.isMesh && o.geometry && re.test(o.name)) out.push(o); });
-  return out;
-}
-
-// 模型自带的武器网格：名字里带 weapon 的，或蒙皮骨骼里挂着 weapon 骨骼的
-// （不同角色命名不一样：有的是 Bip001_Weapon，有的干脆叫 Aru_Original_Weapon）
-function collectOwnWeapons(root) {
-  const out = [];
-  root.traverse((o) => {
-    if (!o.isMesh) return;
-    const byName = /weapon/i.test(o.name ?? "");
-    const byBone = !!o.skeleton?.bones?.some((b) => /weapon/i.test(b.name ?? ""));
-    if (byName || byBone) out.push(o);
-  });
-  return out;
-}
-
-function nodeNamed(root, re) {
-  let hit = null;
-  root.traverse((o) => { if (!hit && re.test(o.name)) hit = o; });
-  return hit;
-}
-
-function clearPartClones(key) {
-  for (const c of partClones[key]) {
-    c.removeFromParent();
-    c.geometry?.dispose?.();
-    const i = model?.toonables?.indexOf(c) ?? -1;
-    if (i >= 0) model.toonables.splice(i, 1);
-  }
-  partClones[key].length = 0;
-}
-
-// 蒙皮网格按当前姿势烘一次（三个 applyBoneTransform 的结果是「网格本地坐标」，
-// 所以挂到目标骨骼时再乘一次骨骼相对变换正好一次，不会重复变换）
-function bakeRigid(mesh) {
-  const geo = mesh.geometry.clone();
-  // 关键：顶点保持「网格本地坐标」，不要在这里烘骨骼姿势。
-  // 挂载时会乘上「源武器骨 → 目标武器骨」的相对变换，再烘一次等于做了两遍。
-  if (mesh.isSkinnedMesh) {
-    geo.deleteAttribute("skinIndex");
-    geo.deleteAttribute("skinWeight");
-    geo.computeVertexNormals();
-  }
-  const out = new THREE.Mesh(geo, mesh.material);
-  out.name = mesh.name;
-  out.matrixAutoUpdate = false;
-  out.frustumCulled = false;
-  out.castShadow = true;
-  return out;
-}
-
-function registerPartMesh(clone, srcMesh) {
-  clone.userData.origMat = srcMesh.userData.origMat ?? srcMesh.material;
-  clone.userData.toonMat = srcMesh.userData.toonMat;
-  clone.userData.mxMat = srcMesh.userData.mxMat;
-  clone.userData.mxPart = srcMesh.userData.mxPart;
-  model.toonables.push(clone);
-}
-
-async function applyGunSwap(pick) {
-  const token = ++partToken.gun;
-  const dbg = (() => {
-    if (!location.search.includes("partsdebug")) return () => {};
-    let d = document.getElementById("__partinfo");
-    if (!d) {
-      d = document.createElement("pre");
-      d.id = "__partinfo";
-      d.style.cssText = "position:fixed;left:0;bottom:0;z-index:9999;background:#000;color:#0f0;font:12px/1.4 monospace;padding:6px;margin:0;max-width:72vw;white-space:pre-wrap";
-      document.body.append(d);
-      d.textContent = "";
-    }
-    return (t) => { d.textContent += t + "\n"; };
-  })();
-  dbg(`进入 pick=${pick?.file ?? pick} model=${!!model}`);
-  clearPartClones("gun");
-  if (!model) return;
-  // 自带武器用「模型加载时的快照」，不要每次重新遍历 —— 否则会把自己刚克隆上去的借来武器也当成自带武器藏掉
-  // 快照可能是空的（例如模型对象被替换过）：为空就现场重建，别让交换静默失效
-  const own = (model.ownWeapons && model.ownWeapons.length) ? model.ownWeapons : (model.ownWeapons = collectOwnWeapons(model.root));
-  if (pick !== "off") { const sel = $("props")?.value; if (sel !== "none") for (const o of own) o.visible = !pick; }
-  else for (const o of own) o.visible = false;
-  if (!pick || pick === "off") return;
-  let donor;
-  try { donor = await partPuppet(pick); dbg("借用模型已就绪 " + (donor?.root?.children?.length ?? "?")); } catch (e) { dbg("借用失败：" + e.message); console.warn("借用枪械失败", e); return; }
-  if (!model) return; // 注意：这里不再因为 token 变化就放弃 —— 否则 change 事件与轮询同时触发时会互相取消，最后谁都不挂
-  donor.root.updateMatrixWorld(true);
-  model.root.updateMatrixWorld(true);
-  // 借来的武器挂在目标模型的「武器骨骼」上；有些服装（比如礼服）根本没有 Bip001_Weapon，
-  // 这时退到右手骨骼 → Bip001 根骨骼 → 模型根，保证枪至少出现在手上/身侧，而不是什么都不发生。
-  const srcBone =
-    nodeNamed(donor.root, /^Bip001[_ ]Weapon$/i) || nodeNamed(donor.root, /^Bip001$/i);
-  const dstBone =
-    nodeNamed(model.root, /^Bip001[_ ]Weapon$/i) ||
-    nodeNamed(model.root, /^Bip001[_ ]R[_ ]Hand$/i) ||
-    nodeNamed(model.root, /^Bip001[_ ]Hand/i) ||
-    nodeNamed(model.root, /^Bip001$/i) ||
-    model.root;
-  const srcWeapons = meshesNamed(donor.root, /_weapon(_\d+)?$/i);
-  if (location.search.includes("partsdebug")) {
-    let d = document.getElementById("__partinfo");
-    if (!d) {
-      d = document.createElement("pre");
-      d.id = "__partinfo";
-      d.style.cssText = "position:fixed;left:0;bottom:0;z-index:9999;background:#000;color:#0f0;font:12px/1.4 monospace;padding:6px;margin:0;max-width:70vw;white-space:pre-wrap";
-      document.body.append(d);
-    }
-    const names = (root, re) => { const out = []; root.traverse((o) => { if (o.name && re.test(o.name)) out.push(o.name); }); return out; };
-    d.textContent =
-      `pick=${pick?.file ?? pick}\nsrcBone=${srcBone?.name ?? "无"}\ndstBone=${dstBone?.name ?? "无"}\n` +
-      `srcWeapons=${srcWeapons.map((w) => w.name).join(",") || "无"}\n` +
-      `donor 所有 weapon 名=${names(donor.root, /weapon/i).slice(0, 8).join(",")}\n` +
-      `model 所有 weapon 名=${names(model.root, /weapon/i).slice(0, 8).join(",")}`;
-  }
-  if (!srcBone || !dstBone || !srcWeapons.length) return;
-  const inv = new THREE.Matrix4().copy(srcBone.matrixWorld).invert();
-  try {
-    // 换几何而不是挂新物体：目标模型自带的武器网格本来就在正确的位置、跟着正确的手动，
-    // 把它的几何换成捐赠者的几何（同一套骨架、同一套绑定），武器自然就在手里。
-    const host = own.find((m) => m.isMesh && m.geometry) ?? null;
-    const donor0 = srcWeapons[0];
-    if (!host || !donor0) return;
-    const src = donor0.isSkinnedMesh ? donor0 : donor0;
-    src.updateWorldMatrix(true, false);
-    const g = src.geometry.clone();
-    g.deleteAttribute("skinIndex");
-    g.deleteAttribute("skinWeight");
-    host.geometry = g;
-    host.material = src.material ?? host.material;
-    host.visible = true;
-    host.userData.mxPart = src.userData.mxPart ?? host.userData.mxPart;
-    // 目标若有多把自带武器，只留第一把当宿主，其余的藏掉
-    for (const m of own) if (m !== host) m.visible = false;
-    partClones.gun.push(host);
-  } catch (err) {
-    const dl = document.getElementById("__partinfo");
-    if (dl) dl.textContent += "\n挂载失败：" + err.message;
-    console.warn("挂载武器失败", err);
-  }
-  applyMaterialForClones("gun");
-  // 借了别人的枪：把模型自带的武器彻底藏起来（道具/姿态刷新可能又把它放出来）
-  for (const o of own) o.visible = false;
-  // 借来的枪必须可见：前面 propsFor/道具过滤可能把它们顺手藏了
-  for (const c of partClones.gun) c.visible = true;
-}
-
-async function applyHaloSwap(pick) {
-  const token = ++partToken.halo;
-  clearPartClones("halo");
-  if (!model) return;
-  const own = model.haloMeshes ?? [];
-  if (!pick) return;                       // 跟随「光环」下拉框自己的设置
-  for (const h of own) h.visible = false;
-  if (pick === "off") return;
-  let donor;
-  try { donor = await partPuppet(pick); } catch (e) { console.warn("借用光环失败", e); return; }
-  if (token !== partToken.halo || !model) return;
-  donor.root.updateMatrixWorld(true);
-  const srcRoot = nodeNamed(donor.root, /^HaloRoot$/i);
-  const dstRoot = nodeNamed(model.root, /^HaloRoot$/i);
-  if (!srcRoot || !dstRoot) return;
-  const inv = new THREE.Matrix4().copy(srcRoot.matrixWorld).invert();
-  for (const m of donor.haloMeshes ?? []) {
-    if (!m.geometry) continue;
-    m.updateWorldMatrix(true, false);
-    const clone = new THREE.Mesh(m.geometry, m.material);
-    clone.name = m.name;
-    clone.matrixAutoUpdate = false;
-    clone.frustumCulled = false;
-    const local = new THREE.Matrix4().multiplyMatrices(inv, m.matrixWorld);
-    local.decompose(clone.position, clone.quaternion, clone.scale);
-    dstRoot.add(clone);
-    partClones.halo.push(clone);
-    registerPartMesh(clone, m);
-  }
-  applyMaterialForClones("halo");
-}
-
-function applyMaterialForClones(key) {
-  const mode = $("shader").value;
-  for (const c of partClones[key]) {
-    c.material = mode === "mx" && c.userData.mxMat ? c.userData.mxMat
-      : mode === "toon" && c.userData.toonMat ? c.userData.toonMat
-      : c.userData.origMat ?? c.material;
-  }
-}
-
-function applyPartOverrides() {
-  if (!model) return;
-  for (const key of ["gun", "halo"]) {
-    const pick = partChoice(key);
-    const sig = `${model.entry?.file ?? ""}|${pick === "off" ? "off" : pick?.file ?? ""}`;
-    if (partApplied[key] === sig) continue;
-    partApplied[key] = sig;
-    void (key === "gun" ? applyGunSwap(pick) : applyHaloSwap(pick));
-  }
-}
-
-function resetPartsForNewModel() {
-  partApplied.gun = "";
-  partApplied.halo = "";
-  partClones.gun.length = 0;
-  partClones.halo.length = 0;
-}
-
-
 // Mouth shapes are separate quads collapsed by a morph weight: 1 = hidden, 0 = shown.
-// "Animated" leaves them to the animation; picking one shows only that shape.
-function forceMouth() {
-  const v = $("mouth").value;
-  if (!v || !model) return;
-  const list = swap?.mouths.length ? swap.mouths.map((m) => [m.code, m.mesh]) : [...model.mouths, ...model.mouthExtras];
-  for (const [code, mesh] of list) mesh.morphTargetInfluences[0] = code === v ? 0 : 1;
+// Present the selected shape without changing the pose that the animation mixer will see next.
+// A mixer may skip writing a weight if its sampled value hasn't changed.
+function withSelectedMouth(readScene) {
+  const selected = $("mouth").value;
+  if (!selected || !model) return readScene();
+  const borrowed = swap?.mouths.length;
+  const mouths = borrowed ? swap.mouths.map(({ code, mesh }) => [code, mesh]) : [...model.mouths, ...model.mouthExtras];
+  const saved = mouths.map(([, mesh]) => [mesh, mesh.morphTargetInfluences[0], mesh.visible]);
+  try {
+    for (const [code, mesh] of mouths) {
+      mesh.morphTargetInfluences[0] = code === selected ? 0 : 1;
+      if (borrowed) mesh.visible = code === selected;
+    }
+    return readScene();
+  } finally {
+    for (const [mesh, weight, visible] of saved) {
+      mesh.morphTargetInfluences[0] = weight;
+      mesh.visible = visible;
+    }
+  }
 }
 // With several mouth sets, a set is shown only while its own body is (and never during a motion swap,
 // where the borrowed mouths take over).
@@ -2242,6 +1903,7 @@ function playClip(name) {
   if (action) action.stop();
   action = null;
   const clip = d.clips.find((c) => c.name === name);
+  if (swap) setSwapIdle(model, swap, clip);
   $("anim").value = clip ? name : "";
   if (clip) {
     action = d.mixer.clipAction(clip);
@@ -2258,6 +1920,7 @@ function playClip(name) {
   applyAlternates();
   syncPlayButton();
   updateHash();
+  markCurrentPreview(true);
 }
 function onFinished() { playing = false; syncPlayButton(); }
 
@@ -2267,12 +1930,11 @@ function step(dt) {
   if (swap) {
     swap.donor.mixer.update(dt);
     model.mixer.update(dt);
-    applySwap(model, swap);
+    applySwap(model, swap, action?.getClip());
   } else {
     model.mixer.update(dt);
   }
   stepCafe(dt);
-  forceMouth();
   syncMouthVisibility();
   applyOptionalProps();
   updateAlternates();
@@ -2284,26 +1946,189 @@ function step(dt) {
   if (swap) { swap.donor.root.updateMatrixWorld(true); hideCollapsedOutlines(swap.donor); }
 }
 
-// Bounding box of everything currently shown (model, borrowed props/halo), using posed vertices.
-function shownBox(box = new THREE.Box3()) {
+// Posed vertices (world space) of everything currently shown (model, borrowed props/halo), a sample of each mesh.
+// withScene: also the other students and furniture of an interaction
+function forShownPoints(fn, perMesh = 1500, withScene = false) {
   const v = new THREE.Vector3();
   const shown = (o) => { for (let a = o; a; a = a.parent) if (!a.visible) return false; return true; };
-  const roots = [model.root, ...(swap ? [swap.donor.root] : [])];
+  const roots = [model.root, ...(swap ? [swap.donor.root] : []), ...(withScene ? cafeLook().puppets.map((p) => p.root) : [])];
   for (const root of roots) {
     root.updateMatrixWorld(true);
     root.traverse((o) => {
-      if (!o.isMesh || o.userData.isOutline || !shown(o)) return;
+      if (!o.isMesh || o.userData.isOutline || !o.layers.test(camera.layers) || !shown(o)) return;
       if (o.morphTargetInfluences?.length === 1 && o.morphTargetInfluences[0] > 0.999) return; // collapsed mouth
       const pos = o.geometry.attributes.position;
-      const stride = Math.max(1, Math.floor(pos.count / 1500));
+      const stride = Math.max(1, Math.floor(pos.count / perMesh));
       for (let i = 0; i < pos.count; i += stride) {
         v.fromBufferAttribute(pos, i);
         if (o.isSkinnedMesh) o.applyBoneTransform(i, v);
-        box.expandByPoint(v.applyMatrix4(o.matrixWorld));
+        fn(v.applyMatrix4(o.matrixWorld));
       }
     });
   }
+}
+// Bounding box of everything currently shown.
+function shownBox(box = new THREE.Box3()) {
+  forShownPoints((p) => box.expandByPoint(p));
   return box;
+}
+
+// ---------- export: crop to the model ----------
+// The "Model" aspect: the image is exactly the model's outline as the camera sees it (over every exported
+// frame), plus its outline and padding. The camera keeps its angle; a view offset crops its projection to that
+// window. Measuring every vertex of every frame would be slow, so: a sample of frames and vertices aims the
+// camera; every frame (up to CROP_FRAMES) with a sample of vertices finds the frames that reach furthest out
+// on each side; and only those frames are measured with every vertex.
+const CROP_SAMPLES = 60, CROP_FRAMES = 480;
+const spread = (times, n) => (times.length ? times.filter((_, i) => i % Math.max(1, Math.ceil(times.length / n)) === 0) : [null]);
+// Calls fn with the shown vertices at each of the given clip times (null: as posed now), and where they cast a
+// shadow on the ground; onFrame(t) runs before each time's vertices.
+function forCropPoints(picks, shadow, perMesh, fn, onFrame) {
+  const sunDir = sun.position.clone().sub(sun.target.position).normalize();
+  const groundY = ground.position.y, q = new THREE.Vector3();
+  const add = (p) => {
+    fn(p);
+    if (shadow && sunDir.y > 0.05) fn(q.copy(p).addScaledVector(sunDir, -(p.y - groundY) / sunDir.y));
+  };
+  for (const t of picks) {
+    if (t != null && action) { action.paused = false; action.enabled = true; action.time = t; }
+    step(0);
+    onFrame?.(t);
+    withSelectedMouth(() => forShownPoints(add, perMesh, true));
+  }
+}
+// The crop for the current view: camera placement plus the window in that square frame's NDC.
+let cropCache = null;
+function cropFor(times, padding, shadow) {
+  const key = JSON.stringify([current?.name, motionSrc?.name, action?.getClip().name, times.length, times[0], times.at(-1),
+    shadow, camera.matrixWorld.elements, outlineUniforms.uWidth.value, outlineUniforms.uRes.value.y, $("outline").checked, $("shader").value]);
+  if (cropCache?.key !== key) cropCache = { key, ...measureCrop(times, shadow) };
+  return cropWindowFor(cropCache, padding);
+}
+// the slow part, independent of padding: aim the camera and measure the window the model covers
+function measureCrop(times, shadow) {
+  const savedTime = action?.time;
+  const cam = camera.clone();
+  cam.clearViewOffset();
+  cam.aspect = 1;
+  cam.updateProjectionMatrix();
+  cam.updateMatrixWorld(true);
+  const right = new THREE.Vector3(), up = new THREE.Vector3(), fwd = new THREE.Vector3();
+  cam.matrixWorld.extractBasis(right, up, fwd);
+  fwd.negate(); // camera looks down -Z
+  const pts = [];
+  forCropPoints(spread(times, CROP_SAMPLES), shadow, 1500, (p) => pts.push(p.clone()));
+  const center = new THREE.Box3().setFromPoints(pts).getCenter(new THREE.Vector3());
+  const tan = Math.tan(THREE.MathUtils.degToRad(cam.fov / 2)), r = new THREE.Vector3();
+  let d = 0;
+  for (const p of pts) {
+    r.copy(p).sub(center);
+    d = Math.max(d, Math.max(Math.abs(r.dot(up)), Math.abs(r.dot(right))) / tan - r.dot(fwd));
+  }
+  d = d * 1.25 + 1e-3; // room for vertices the light pass skipped
+  cam.position.copy(center).addScaledVector(fwd, -d);
+  cam.near = Math.max(0.001, d / 100);
+  cam.far = d * 50;
+  cam.updateMatrixWorld(true);
+  cam.updateProjectionMatrix();
+  const ndc = new THREE.Box3(), q = new THREE.Vector3();
+  // every frame, a sample of vertices: keep the two frames reaching furthest on each side
+  const frames = [];
+  let cur = null;
+  forCropPoints(spread(times, CROP_FRAMES), shadow, 300, (p) => { q.copy(p).project(cam); ndc.expandByPoint(q); cur.box.expandByPoint(q); },
+    (t) => frames.push((cur = { t, box: new THREE.Box3() })));
+  const extremes = new Set();
+  for (const [k, sign] of [["x", -1], ["x", 1], ["y", -1], ["y", 1]]) {
+    const edge = (f) => (sign < 0 ? -f.box.min[k] : f.box.max[k]);
+    for (const f of [...frames].sort((a, b) => edge(b) - edge(a)).slice(0, 2)) extremes.add(f.t);
+  }
+  // those frames, every vertex
+  forCropPoints([...extremes], shadow, Infinity, (p) => ndc.expandByPoint(q.copy(p).project(cam)));
+  if (action && savedTime != null) action.time = savedTime;
+  step(0);
+  return { ndc, d, tan, cam: { position: cam.position.clone(), near: cam.near, far: cam.far } };
+}
+// the MX outline pushes each part out by at most uOutlineWidth * uOutlineScale * 0.1 * uModelScale (world units)
+function mxOutlineWorld() {
+  let w = 0;
+  for (const l of [...model.outlines, ...(swap ? swap.donor.outlines : []), ...cafeLook().outlines]) {
+    const u = l.userData.mxMat?.uniforms;
+    if (u?.uOutlineWidth) w = Math.max(w, u.uOutlineWidth.value * u.uOutlineScale.value * 0.1 * Math.max(0.01, mxSharedUniforms.uModelScale.value));
+  }
+  return w;
+}
+function cropWindowFor(c0, padding) {
+  const { ndc, d, tan } = c0;
+  // outlines are drawn uWidth px outside the vertices (uWidth scales with the image height), plus a pixel of
+  // anti-aliasing; as a share of the image height that's f, the same NDC margin on every side
+  const lines = $("outline").checked;
+  const mx = $("shader").value === "mx";
+  const f = (lines && !mx ? outlineUniforms.uWidth.value / Math.max(1, outlineUniforms.uRes.value.y) : 0) + 0.004;
+  const size = ndc.getSize(new THREE.Vector3()), c = ndc.getCenter(new THREE.Vector3());
+  const hy = size.y / (1 - 2 * f);
+  let m = (hy - size.y) / 2;
+  if (lines && mx) m += (mxOutlineWorld() / (d * tan)) * 1.2; // NDC spans 2 over the frame height 2 * d * tan at distance d
+  const grow = 1 / Math.max(0.05, 1 - padding);
+  const sx = ((size.x + 2 * m) * grow) / 2, sy = (hy * grow) / 2;
+  return { win: { x0: c.x - sx, x1: c.x + sx, y0: c.y - sy, y1: c.y + sy }, cam: c0.cam,
+    aspect: Math.max(0.1, Math.min(10, sx / Math.max(1e-6, sy))) };
+}
+
+// "What's in view": the camera stays exactly as on screen and the image is the part of the model visible
+// there (over every exported frame), so a close-up of the head exports just the head. Windows are in the
+// screen camera's NDC; the visible part is the canvas above the controls panel.
+function visibleNdc() {
+  const { h } = mainSize();
+  const ph = $("controls").offsetHeight ? $("controls").offsetHeight + 12 : 0;
+  return { x0: -1, x1: 1, y0: 1 - (2 * Math.max(1, h - ph)) / h, y1: 1 };
+}
+let viewCropCache = null;
+function viewCropFor(times, padding, shadow) {
+  const key = JSON.stringify([current?.name, motionSrc?.name, action?.getClip().name, times.length, times[0], times.at(-1),
+    shadow, camera.matrixWorld.elements, camera.projectionMatrix.elements, visibleNdc()]);
+  if (viewCropCache?.key !== key) {
+    const savedTime = action?.time;
+    camera.updateMatrixWorld(true);
+    const vis = visibleNdc(), ndc = new THREE.Box3(), q = new THREE.Vector3(), vz = new THREE.Vector3();
+    const frames = [];
+    let cur = null;
+    const take = (box) => (p) => {
+      if (vz.copy(p).applyMatrix4(camera.matrixWorldInverse).z > -camera.near) return; // behind the camera
+      q.copy(p).project(camera);
+      if (q.x < vis.x0 || q.x > vis.x1 || q.y < vis.y0 || q.y > vis.y1) return; // off screen
+      ndc.expandByPoint(q);
+      box?.expandByPoint(q);
+    };
+    forCropPoints(spread(times, CROP_FRAMES), shadow, 300, (p) => take(cur.box)(p), (t) => frames.push((cur = { t, box: new THREE.Box3() })));
+    const extremes = new Set();
+    for (const [k, sign] of [["x", -1], ["x", 1], ["y", -1], ["y", 1]]) {
+      const edge = (f) => (f.box.isEmpty() ? -Infinity : sign < 0 ? -f.box.min[k] : f.box.max[k]);
+      for (const f of [...frames].sort((a, b) => edge(b) - edge(a)).slice(0, 2)) extremes.add(f.t);
+    }
+    forCropPoints([...extremes], shadow, Infinity, take(null));
+    if (action && savedTime != null) action.time = savedTime;
+    step(0);
+    viewCropCache = { key, ndc, vis };
+  }
+  const { ndc, vis } = viewCropCache;
+  const { w, h } = mainSize();
+  let win;
+  if (ndc.isEmpty()) win = { ...vis }; // nothing of the model in view: the whole visible area
+  else {
+    // outline (screen px) and anti-aliasing margin, then padding; never past the edges of the view
+    const lines = $("outline").checked, mx = $("shader").value === "mx";
+    const px = (lines && !mx ? outlineUniforms.uWidth.value / renderer.getPixelRatio() : 0) + 1.5;
+    // MX outlines are a world-space width: in NDC, about w / (distance * tan(fov / 2)) at the model
+    const tan = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.zoom;
+    const mxNdc = lines && mx ? (mxOutlineWorld() / (camera.position.distanceTo(controls.target) * tan)) * 1.2 : 0;
+    const mx0 = (2 * px) / w + mxNdc * (h / w), my0 = (2 * px) / h + mxNdc;
+    const c = ndc.getCenter(new THREE.Vector3()), sz = ndc.getSize(new THREE.Vector3());
+    const grow = 1 / Math.max(0.05, 1 - padding);
+    const hx = ((sz.x / 2 + mx0) * grow), hy = ((sz.y / 2 + my0) * grow);
+    win = { x0: Math.max(vis.x0, c.x - hx), x1: Math.min(vis.x1, c.x + hx), y0: Math.max(vis.y0, c.y - hy), y1: Math.min(vis.y1, c.y + hy) };
+  }
+  const aspect = ((win.x1 - win.x0) * w) / Math.max(1e-6, (win.y1 - win.y0) * h);
+  return { win, aspect: Math.max(0.1, Math.min(10, aspect)) };
 }
 
 // Keep the camera's viewing angle, but centre on the model and move in/out so that its bounds over the
@@ -2314,7 +2139,7 @@ function fitCamera(cam, times, padding) {
   for (const t of picks) {
     if (t != null && action) { action.paused = false; action.enabled = true; action.time = t; }
     step(0);
-    shownBox(box);
+    withSelectedMouth(() => shownBox(box));
   }
   if (box.isEmpty()) return;
   const center = box.getCenter(new THREE.Vector3());
@@ -2338,13 +2163,22 @@ function fitCamera(cam, times, padding) {
 }
 
 // moveCamera = false: only fit the ground, shadow and light to the scene (Keep camera)
-function frameModel(moveCamera = true) {
+// steady (the Reset camera button): the framing follows the pose on screen, so while a clip plays each click
+// would land slightly differently (breathing, a walk cycle). If the camera is still where the last framing put
+// it and the new framing is within STEADY of it, the camera stays; bigger changes (Malkuth's PhaseChange_03
+// pulling in from wide to close) still re-frame, and so does any click after the camera was moved (#4).
+const STEADY = 0.05; // of the camera's distance, for both the distance and the centre
+let lastFraming = null; // { target, position, dist } the camera was last framed to
+function frameModel(moveCamera = true, steady = false) {
   if (!model) return;
   step(0);
+  withSelectedMouth(() => framePosedModel(moveCamera, steady));
+}
+function framePosedModel(moveCamera, steady) {
   model.root.updateMatrixWorld(true);
   const box = new THREE.Box3();
   const v = new THREE.Vector3();
-  const frameRoots = [model.root, ...cafeLook().puppets.map((p) => p.root)];
+  const frameRoots = [model.root, ...cafeLook().puppets.map((p) => p.root).filter((r) => r.visible)];
   for (const fr of frameRoots) fr.traverse((o) => {
     if (!o.isMesh || o.userData.isOutline || !o.visible || model.props.includes(o)) return;
     const pos = o.geometry.attributes.position;
@@ -2360,15 +2194,19 @@ function frameModel(moveCamera = true) {
   const center = box.getCenter(new THREE.Vector3());
   const h = Math.max(size.y, size.x * 0.8, 0.1);
   const panel = $("controls").offsetHeight ? $("controls").offsetHeight + 12 : 0;
-  const usable = Math.max(0.35, 1 - panel / Math.max($("stage").clientHeight, 1));
+  const usable = Math.max(0.35, 1 - panel / mainSize().h);
   const dist = (h / 2) / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * 1.15 / usable;
-  if (moveCamera) {
+  const last = lastFraming, tol = last && last.dist * 0.002;
+  const untouched = last && camera.position.distanceTo(last.position) < tol && controls.target.distanceTo(last.target) < tol;
+  const close = untouched && Math.abs(dist / last.dist - 1) < STEADY && center.distanceTo(last.target) < STEADY * last.dist;
+  if (moveCamera && !(steady && close)) {
     controls.target.copy(center);
     camera.position.set(center.x, center.y + h * 0.05, center.z + dist);
     camera.near = dist / 100;
     camera.far = dist * 20;
     camera.updateProjectionMatrix();
     controls.update();
+    lastFraming = { target: controls.target.clone(), position: camera.position.clone(), dist };
   }
   ground.position.set(center.x, box.min.y, center.z);
   ground.scale.setScalar(h * 6);
@@ -2446,7 +2284,6 @@ $("anim").addEventListener("change", (e) => playClip(e.target.value));
 $("mouth").addEventListener("change", () => step(0));
 $("loop").addEventListener("change", () => action && playClip(action.getClip().name));
 for (const id of ["shader", "outline", "halo"]) $(id).addEventListener("change", applyLook);
-for (const id of ["gun-src", "halo-src"]) $(id).addEventListener("change", () => { if (id === "halo-src") applyHalo(); applyPartOverrides(); });
 $("shader").addEventListener("change", (e) => {
   try { localStorage.setItem(SHADER_KEY, e.target.value); } catch {}
 });
@@ -2505,7 +2342,10 @@ applyMxState(false);
 syncMxUi();
 $("props").addEventListener("change", (e) => {
   try { localStorage.setItem(PROPS_KEY, e.target.value); } catch {}
+  const hadFurniture = cafe?.furn?.p.root.visible;
+  applyFurniture();
   step(0);
+  if (cafe?.furn && cafe.furn.p.root.visible !== hadFurniture) frameModel(false); // refit the ground, leave the camera
 });
 function setBackground(value, save = true) {
   $("bg").value = value;
@@ -2517,7 +2357,7 @@ function setBackground(value, save = true) {
 }
 $("bg").addEventListener("input", (e) => setBackground(e.target.value));
 $("bg-reset").addEventListener("click", () => setBackground(BG_DEFAULT, false));
-$("reset-cam").addEventListener("click", frameModel);
+$("reset-cam").addEventListener("click", () => frameModel(true, true));
 // ---------- export ----------
 // Off-screen renderer used by export.js: poses the model at exact clip times and reads frames back at any
 // size, optionally with a transparent background.
@@ -2525,50 +2365,74 @@ let exporting = false;
 const exportRenderer = {
   info() {
     const clip = action?.getClip();
-    const stage = $("stage");
     const motion = motionSrc ? ` + ${title(motionSrc)}` : "";
     return {
       ready: !!model,
-      clip: clip ? zhClip(clip.name, furnitureZh) : "",
+      clip: clip?.name ?? "",
       duration: clip?.duration ?? 0,
       time: action ? action.time % (clip.duration || 1) : 0,
       speed: Number($("speed").value) || 1,
-      viewportAspect: stage.clientWidth / Math.max(1, stage.clientHeight),
-      base: `${title(current) ?? "model"}${motion}${clip ? " - " + zhClip(clip.name, furnitureZh) : ""}`,
+      viewportAspect: mainSize().w / mainSize().h,
+      base: `${title(current) ?? "model"}${motion}${clip ? " - " + clip.name : ""}`,
     };
   },
-  begin({ width, height, transparent, shadow, fit = false, padding = 0.08, times = [], samples = 4 }) {
+  // width / height for the "Model" aspect
+  cropAspect({ times = [], padding = 0.08, shadow = true, crop = "model" }) {
+    if (!model) return 1;
+    return (crop === "view" ? viewCropFor(times, padding, shadow) : cropFor(times, padding, shadow)).aspect;
+  },
+  begin({ width, height, transparent, shadow, fit = false, crop = false, padding = 0.08, times = [] }) {
     exporting = true;
     const saved = {
-      playing, time: action?.time, background: scene.background, ground: ground.visible,
+      playing, time: action?.time, background: scene.background, ground: ground.visible, castShadow: sun.castShadow,
       uRes: outlineUniforms.uRes.value.clone(), uWidth: outlineUniforms.uWidth.value,
       clearColor: renderer.getClearColor(new THREE.Color()), clearAlpha: renderer.getClearAlpha(),
     };
     playing = false;
     syncPlayButton();
-    const rt = new THREE.WebGLRenderTarget(width, height, { samples: Math.max(0, samples | 0) });
+    const rt = new THREE.WebGLRenderTarget(width, height, { samples: 4 });
     rt.texture.colorSpace = THREE.SRGBColorSpace;
     const cam = camera.clone();
     cam.clearViewOffset();
     cam.aspect = width / height;
     cam.updateProjectionMatrix();
-    if (fit) fitCamera(cam, times, padding);
+    let lineScale = height / Math.max(1, saved.uRes.y); // outline px: same share of the image height as on screen
+    if (crop === "view") {
+      // the screen camera as it is, its view offset narrowed to the window: full frame = the canvas, scaled
+      const { win } = viewCropFor(times, padding, shadow);
+      const { w: sw, h: sh } = mainSize(), v = camera.view;
+      const k = height / (((win.y1 - win.y0) / 2) * sh);
+      cam.aspect = camera.aspect;
+      cam.setViewOffset(v.fullWidth * k, v.fullHeight * k, (v.offsetX + ((win.x0 + 1) / 2) * sw) * k, (v.offsetY + ((1 - win.y1) / 2) * sh) * k, width, height);
+      cam.updateProjectionMatrix();
+      lineScale = k / renderer.getPixelRatio(); // keep outlines as thick, relative to the model, as on screen
+    } else if (crop) {
+      // square frustum aimed at the model; the view offset renders just the model's window of it
+      const { win, cam: at } = cropFor(times, padding, shadow);
+      cam.aspect = 1;
+      cam.position.copy(at.position); cam.near = at.near; cam.far = at.far;
+      cam.updateMatrixWorld(true);
+      const full = height / ((win.y1 - win.y0) / 2);
+      cam.setViewOffset(full, full, ((win.x0 + 1) / 2) * full, ((1 - win.y1) / 2) * full, width, height);
+      cam.updateProjectionMatrix();
+    } else if (fit) fitCamera(cam, times, padding);
     // keep outlines the same thickness relative to the image as on screen
     outlineUniforms.uRes.value.set(width, height);
-    outlineUniforms.uWidth.value = saved.uWidth * (height / Math.max(1, saved.uRes.y));
+    outlineUniforms.uWidth.value = saved.uWidth * lineScale;
     if (transparent) { scene.background = null; renderer.setClearColor(0x000000, 0); }
-    ground.visible = shadow;
-    this.state = { saved, rt, cam, width, height, transparent, buf: new Uint8Array(width * height * 4), out: new Uint8ClampedArray(width * height * 4) };
+    ground.visible = sun.castShadow = shadow;
+    this.state = { saved, rt, cam, width, height, transparent, buf: new Uint8Array(width * height * 4) };
   },
   frame(t) {
-    const { rt, cam, width: w, height: h, transparent, buf, out } = this.state;
+    const { rt, cam, width: w, height: h, transparent, buf } = this.state;
     if (action) { action.paused = false; action.enabled = true; action.time = t; }
     step(0);
     renderer.setRenderTarget(rt);
     renderer.clear();
-    renderer.render(scene, cam);
+    withSelectedMouth(() => renderer.render(scene, cam));
     renderer.readRenderTargetPixels(rt, 0, 0, w, h, buf);
     renderer.setRenderTarget(null);
+    const out = new Uint8ClampedArray(w * h * 4);
     const row = w * 4;
     for (let y = 0; y < h; y++) out.set(buf.subarray((h - 1 - y) * row, (h - y) * row), y * row);
     if (transparent) {
@@ -2590,6 +2454,7 @@ const exportRenderer = {
     rt.dispose();
     scene.background = saved.background;
     ground.visible = saved.ground;
+    sun.castShadow = saved.castShadow;
     renderer.setClearColor(saved.clearColor, saved.clearAlpha);
     outlineUniforms.uRes.value.copy(saved.uRes);
     outlineUniforms.uWidth.value = saved.uWidth;
@@ -2612,13 +2477,12 @@ $("export-btn").addEventListener("click", async () => {
     console.error(e);
   }
 });
-
 // ---------- random pick & swap ----------
 // Picks from the students currently listed (so search and "Downloaded only" narrow it down).
 function randomPick() {
   const shown = [...document.querySelectorAll("#list button.item")].map((b) => byName.get(b.dataset.name));
   const all = models.filter((m) => !m.mergedInto);
-  const pool = (shown.length ? shown : all).filter((m) => m !== current && m !== motionSrc);
+  const pool = (shown.length ? shown : all).filter((m) => m !== current && m !== motionSrc && (pickMode !== "motion" || canPair(m, current)));
   if (!pool.length) return;
   const pick = pool[Math.floor(Math.random() * pool.length)];
   if (pickMode === "motion" && current) load(current, pick);
@@ -2638,50 +2502,13 @@ $("swap-pair").addEventListener("click", swapPair);
 const shortcuts = $("shortcuts-dialog");
 // phones / touch-only: no keyboard, so drop the "(/)" hint from the search box
 const noKeyboard = matchMedia("(max-width: 720px), (hover: none) and (pointer: coarse)");
-const syncKeyHints = () => { $("search").placeholder = noKeyboard.matches ? "搜索学生（中文/罗马音）" : "搜索学生（中文/罗马音） (/)"; };
+const syncKeyHints = () => { $("search").placeholder = noKeyboard.matches ? "搜索学生" : "搜索学生 (/)"; };
 noKeyboard.addEventListener?.("change", syncKeyHints);
 syncKeyHints();
 const toggleShortcuts = () => (shortcuts.open ? shortcuts.close() : shortcuts.showModal());
 $("shortcuts-btn").addEventListener("click", toggleShortcuts);
 $("close-shortcuts").addEventListener("click", () => shortcuts.close());
 shortcuts.addEventListener("click", (e) => { if (e.target === shortcuts) shortcuts.close(); });
-
-// ---------- 实验区：枪械 / 光环互换（密码解锁） ----------
-const LAB_PASS = "114514";
-const LAB_KEY = "ba-lab-unlocked";
-const labDialog = $("lab-dialog");
-const labMsg = $("lab-msg");
-const labLock = $("lab-lock");
-const setLab = (on) => {
-  document.body.classList.toggle("lab", on);
-  try { localStorage.setItem(LAB_KEY, on ? "1" : "0"); } catch {}
-  labLock.hidden = !on;
-};
-try { if (localStorage.getItem(LAB_KEY) === "1") document.body.classList.add("lab"); } catch {}
-$("lab-btn")?.addEventListener("click", () => {
-  labMsg.hidden = true;
-  $("lab-pass").value = "";
-  labLock.hidden = !document.body.classList.contains("lab");
-  labDialog.showModal();
-  setTimeout(() => $("lab-pass").focus(), 30);
-});
-$("close-lab")?.addEventListener("click", () => labDialog.close());
-labDialog?.addEventListener("click", (e) => { if (e.target === labDialog) labDialog.close(); });
-$("lab-form")?.addEventListener("submit", (e) => {
-  e.preventDefault();
-  const v = $("lab-pass").value.trim();
-  if (v === LAB_PASS) {
-    setLab(true);
-    labDialog.close();
-  } else {
-    labMsg.hidden = false;
-    labMsg.textContent = v ? "密码不对，再试试。" : "请输入密码。";
-  }
-});
-labLock?.addEventListener("click", () => {
-  setLab(false);
-  labDialog.close();
-});
 addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const tag = document.activeElement?.tagName;
@@ -2704,6 +2531,8 @@ addEventListener("keydown", (e) => {
     h: () => setControls($("app").classList.contains("controls-hidden")),
     t: cycleTheme,
     n: randomPick,
+    p: () => setPreviewsOpen(!previewsOpen()),
+    d: () => togglePerf(),
   }[k] ?? (model && {
     " ": togglePlay,
     ArrowLeft: () => stepFrames(e.shiftKey ? -10 : -1),
@@ -2711,7 +2540,7 @@ addEventListener("keydown", (e) => {
     ",": () => stepFrames(-1),
     ".": () => stepFrames(1),
     l: () => { $("loop").checked = !$("loop").checked; $("loop").dispatchEvent(new Event("change")); },
-    r: frameModel,
+    r: () => frameModel(true, true),
     f: frameFace,
     x: swapPair,
     e: () => $("export-btn").click(),
@@ -2724,81 +2553,12 @@ addEventListener("keydown", (e) => {
 $("delete-model").addEventListener("click", async () => {
   if (!current) return;
   await cacheDelete(modelUrl(current));
-  fetch("./api/delete", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ file: current.file }),
-  }).catch(() => {});
   await refreshCacheState();
 });
 $("clear-all").addEventListener("click", async () => {
   try { await caches.delete(CACHE_NAME); } catch {}
   cachePromise = null;
-  fetch("./api/clear", { method: "POST" }).catch(() => {});
   await refreshCacheState();
-});
-
-// ---------- 预下载常用学生 ----------
-// 常见角色（罗马音 base 名），只取默认形态，命中不到就跳过，不硬凑。
-const POPULAR = ["Arisu", "Shiroko", "Hoshino", "Aru", "Yuuka", "Mika", "Hina", "Asuna", "Azusa", "Koharu"];
-const POPULAR_LIMIT = 10;
-
-function popularList() {
-  const out = [];
-  for (const base of POPULAR) {
-    const list = models.filter((m) => m.base === base);
-    if (!list.length) continue;
-    const pick = list.find((m) => !m.variant) ?? list[0];
-    if (!out.includes(pick)) out.push(pick);
-    if (out.length >= POPULAR_LIMIT) break;
-  }
-  return out;
-}
-
-let prefetching = false;
-$("prefetch").addEventListener("click", async () => {
-  if (prefetching) return;
-  const btn = $("prefetch");
-  const label = btn.textContent;
-  const list = popularList();
-  if (!list.length) return;
-  prefetching = true;
-  btn.disabled = true;
-  try {
-    let urls = new Set();
-    try { urls = new Set(await cachedUrls()); } catch {}
-    const todo = list.filter((m) => !urls.has(modelUrl(m)));
-    if (!todo.length) {
-      btn.textContent = "常用学生都已下载";
-      setTimeout(() => { btn.textContent = label; }, 4000);
-      return;
-    }
-    let next = 0, done = 0, finished = 0;
-    const total = todo.length;
-    const worker = async () => {
-      for (;;) {
-        const i = next++;
-        if (i >= total) return;
-        const m = todo[i];
-        try {
-          await download(m, null);
-          done++;
-        } catch (e) {
-          console.warn("预下载失败：", m.name, e);
-        }
-        finished++;
-        btn.textContent = `预下载中 ${finished}/${total}`;
-      }
-    };
-    // 两条连接够了，别把带宽全占满，老师还要正常看模型。
-    await Promise.all([worker(), worker()]);
-    await refreshCacheState();
-    btn.textContent = `已预下载 ${done} 个`;
-    setTimeout(() => { btn.textContent = label; }, 5000);
-  } finally {
-    prefetching = false;
-    btn.disabled = false;
-  }
 });
 
 // ---------- deep links ----------
@@ -2816,7 +2576,7 @@ function updateHash() {
 }
 function fromHash() {
   const p = new URLSearchParams(location.hash.slice(1));
-  const resolve = (n) => { const e = byName.get(n ?? "") ?? byZhName.get(n ?? ""); return e?.mergedInto ? byName.get(e.mergedInto) : e; };
+  const resolve = (n) => { const e = byName.get(n ?? ""); return e?.mergedInto ? byName.get(e.mergedInto) : e; };
   const m = resolve(p.get("model"));
   const mo = resolve(p.get("motion")) ?? null;
   const fu = p.get("furniture");
@@ -2834,28 +2594,10 @@ addEventListener("hashchange", fromHash);
 // furniture/cafe_interactions.json describes each interaction as a looping timeline: clip segments for the
 // furniture and for each student slot, plus mouth-change events. The segments are spliced into one clip per
 // puppet, so the usual play/scrub controls drive everything; furniture and other students follow the model's time.
-const CAFE_PATH = "furniture/cafe_interactions.json";
-// 互动数据（cafe_interactions.json 约 1.6 MB）不放在首屏关键路径上：先把列表画出来，
-// 数据到齐后再补「家具 / 胜利 / 共享」标签，并刷新互动下拉。
-let cafeData = null;
-const cafeByFile = new Map();
-// 下面这两张表原来在 cafeReady 的立即执行函数里面，后来被外面的 cafeLabel 用到会报
-// 「byFile is not defined」，所以提到外层声明（加载仍然放在 cafeReady 里做）
+let cafeData = await fetch(repoUrl("furniture/cafe_interactions.json")).then((r) => (r.ok ? r.json() : null)).catch(() => null);
 const byFile = new Map(models.map((m) => [m.file, m]));
-let furnitureNames = {};
-const cafeReady = (async () => {
-  cafeData = await (async () => {
-  const viaProxy = await fetch(repoUrl(CAFE_PATH)).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-  if (viaProxy) return viaProxy;
-  // 静态托管没有 /m/ 代理时按「直连 → 镜像」顺序回源 GitHub
-  for (const target of mirrorList(CAFE_PATH)) {
-    const data = await fetch(target).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-    if (data) return data;
-  }
-  return null;
-})();
 // in-game furniture names (SchaleDB; fandom wiki for the one SchaleDB lacks), keyed by furniture id
-furnitureNames = await fetch("./furniture-names.json").then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
+const furnitureNames = await fetch("./furniture-names.json").then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
 // "Together" interactions: the game plays a piece's MakeTrack groups (each student's own seat) and its
 // RequiredTrack + AddTrack groups side by side when those students are all in the cafe, but the export lists
 // each group separately (e.g. the Tea Party Table: Seia + Mika, and Nagisa). Combine the groups that fit
@@ -2908,6 +2650,25 @@ for (const g of victoryData) {
   (cafeData ??= { interactions: [] }).interactions.push({ id: g.id, kind: "victory", variant: g.variant ?? null, furnitureId: null, furnitureGlb: null,
     furnitureTracks: [], duration: total, loop: true, multiStudent: true, studentSlots });
 }
+// Field interactions (field-interactions.json): story-map props (Seia's gym ball, Hina (Pajama)'s bed, ...)
+// whose clips are named after the student clip they go with. Both are authored around the same origin.
+// Each entry is a list of steps played in order (Start, the Ing part repeated, End), then looped.
+const fieldData = await fetch("./field-interactions.json").then((r) => (r.ok ? r.json() : [])).catch(() => []);
+for (const g of fieldData) {
+  const studentSegs = g.students.map(() => []), furnSegs = [];
+  let t = 0;
+  for (const st of g.steps) {
+    for (let k = 0; k < st.repeat; k++, t += st.duration) {
+      st.students.forEach((clip, i) => studentSegs[i].push({ clip, start: t, duration: st.duration, clipIn: 0, timeScale: 1 }));
+      if (st.furniture) furnSegs.push({ clip: st.furniture, start: t, duration: st.duration, clipIn: 0, timeScale: 1 });
+    }
+  }
+  (cafeData ??= { interactions: [] }).interactions.push({ id: g.id, kind: "field", name: g.name, furnitureId: g.furnitureId,
+    furnitureGlb: g.furnitureGlb, duration: t, loop: true, multiStudent: g.students.length > 1,
+    furnitureTracks: furnSegs.length ? [{ segments: furnSegs }] : [],
+    studentSlots: g.students.map((file, i) => ({ trackName: String(i), studentGlb: file, segments: studentSegs[i], events: [], anchor: { position: [0, 0, 0] } })) });
+}
+const cafeByFile = new Map();
 for (const it of cafeData?.interactions ?? []) {
   for (const s of it.studentSlots) {
     if (!cafeByFile.has(s.studentGlb)) cafeByFile.set(s.studentGlb, []);
@@ -2922,54 +2683,28 @@ for (const [file, list] of cafeByFile) {
     shared: Math.max(0, ...list.map((it) => it.studentSlots.length).filter((n) => n > 1)), // largest shared group
   });
 }
-})().catch((e) => console.warn("互动数据加载失败，家具/胜利标签暂缺", e));
-void cafeReady.then(() => {
-  try {
-    syncCafeOptions();
-    renderList();
-  } catch (e) {
-    console.warn("互动数据就绪后刷新失败", e);
-  }
-});
 const assetUrl = repoUrl;
 async function fetchAsset(path, signal) {
   const url = assetUrl(path);
   const hit = await cacheGet(url);
   if (hit) return hit.arrayBuffer();
-  let res = null;
-  try {
-    res = await fetch(url, { signal });
-  } catch (e) {
-    if (signal?.aborted) throw e;
-  }
-  if (!res || !res.ok) {
-    // 纯静态托管没有 /m/ 代理，按「直连 → 镜像」顺序回源 GitHub
-    let lastErr = null;
-    for (const target of mirrorList(path)) {
-      if (signal?.aborted) throw new DOMException("已取消", "AbortError");
-      try {
-        const direct = await fetch(target, { signal });
-        if (!direct.ok) throw new Error(`HTTP ${direct.status} for ${path}`);
-        res = direct;
-        break;
-      } catch (e) {
-        lastErr = e;
-      }
-    }
-    if (!res) throw lastErr ?? new Error(`无法获取 ${path}`);
-  }
+  const res = await fetch(url, { signal });
+  if (!res.ok) throw new Error(`HTTP ${res.status} for ${path}`);
   const blob = await res.blob();
   await cachePut(url, blob);
   return blob.arrayBuffer();
 }
+// Pieces that play a song (Hina (Dress)'s Grand Piano, Saori (Swimsuit)'s DJ table, the idol stage) have two
+// interactions for the same students: the BgmTrack performance and an idle loop between songs.
+const songFurniture = new Set((cafeData?.interactions ?? []).filter((it) => /__BgmTrack_/.test(it.id)).map((it) => it.furnitureId));
 function cafeLabel(it, file) {
-  const name = it.kind === "victory"
-    ? `胜利姿势${it.variant ? `（${ZH_VARIANT[it.variant] ?? it.variant}）` : ""}`
-    : furnitureZh[it.furnitureId] ?? furnitureNames[it.furnitureId] ?? it.furnitureId.replace(/^my_/, "").replace(/_/g, " ");
+  let name = it.kind === "victory" ? `Victory${it.variant ? ` (${it.variant})` : ""}` : it.name ?? furnitureNames[it.furnitureId] ?? it.furnitureId.replace(/^my_/, "").replace(/_/g, " ");
+  if (/__BgmTrack_/.test(it.id)) name += " (performance)";
+  else if (songFurniture.has(it.furnitureId) && it.studentSlots.every((sl) => sl.segments.every((g) => /Idle/i.test(g.clip)))) name += " (idle)";
   const seq = it.id.match(/__seq(\d+)$/);
-  const base = seq ? `${name}（第 ${Number(seq[1]) + 1} 段）` : name;
+  const base = seq ? `${name} (part ${Number(seq[1]) + 1})` : name;
   const others = it.studentSlots.filter((s) => s.studentGlb !== file).map((s) => title(byFile.get(s.studentGlb)) ?? s.studentGlb);
-  return others.length ? `${base}（与 ${others.join("、")} 一起）` : base;
+  return others.length ? `${base} (with ${others.join(", ")})` : base;
 }
 // tracks that bind to something under root (skips bones/nodes the model doesn't have)
 function fitsUnder(root) {
@@ -3057,6 +2792,19 @@ function furniturePuppet(gltf, id) {
 }
 
 let cafe = null;      // { it, host, clipName, furn: {p, action} | null, others: [participant] }
+// Props "No furniture" (and "None"): hide the piece an interaction is played on; students stay where the
+// timeline puts them. Hidden furniture isn't drawn, casts no shadow and is left out of framing and the export
+// crop. "No furniture" can only be picked while an interaction has furniture; otherwise it shows everything.
+function applyFurniture() {
+  const opt = $("props").querySelector('option[value="nofurn"]');
+  opt.disabled = !cafe?.furn;
+  opt.title = cafe?.furn ? "" : "Only in interactions with furniture";
+  if (cafe?.furn) cafe.furn.p.root.visible = !["nofurn", "none"].includes($("props").value);
+}
+// the Props value for the students' own props and accessories ("No furniture" leaves those all shown)
+function propsMode() {
+  return $("props").value === "nofurn" ? "all" : $("props").value;
+}
 let cafeToken = 0;
 // Other students in a shared interaction. The slot's own student (donor) always plays the slot's motion;
 // when a different model is picked for the slot, that model is shown and copies the donor's pose (motion swap).
@@ -3072,7 +2820,7 @@ async function buildOther(it, clipName, slot, anims, entry) {
     } catch (e) { disposePuppet(donor); throw e; }
   }
   const clip = new THREE.AnimationClip(clipName, it.duration,
-    [...toTracks(spliceTracks(anims ?? donor.clips, slot.segments, fitsUnder(donor.root))), ...(it.kind === "victory" ? [] : mouthTracks(donor, slot))]);
+    [...toTracks(spliceTracks(anims ?? donor.clips, slot.segments, fitsUnder(donor.root))), ...(it.kind === "victory" || it.kind === "field" ? [] : mouthTracks(donor, slot))]);
   const a = donor.mixer.clipAction(clip);
   a.setLoop(THREE.LoopRepeat, Infinity);
   a.play();
@@ -3084,7 +2832,11 @@ function placeMain(pos, yaw) { placeAt(model, pos, yaw); if (swap) placeAt(swap.
 function attachOther(o) {
   for (const p of otherPuppets(o)) placeAt(p, o.slot.anchor?.position, o.slot.anchor?.yaw);
   if (o.shown === o.donor) scene.add(o.donor.root);
-  else { scene.add(o.shown.root); o.swap = bindSwap(o.shown, o.donor); } // bindSwap adds the (hidden) donor
+  else {
+    scene.add(o.shown.root);
+    o.swap = bindSwap(o.shown, o.donor); // adds the (hidden) donor
+    setSwapIdle(o.shown, o.swap, o.action.getClip());
+  }
   applyOtherHalo(o);
 }
 function applyOtherHalo(o) {
@@ -3127,11 +2879,15 @@ function syncCafeOptions() {
   syncCafeWith();
 }
 function syncCafeWith() {
+  applyFurniture();
   const box = $("cafe-with");
   box.replaceChildren();
-  box.classList.toggle("hidden", !cafe?.others.length);
+  // a part nobody else can play (Rio's Bot under Seia) gets no chip: there'd be nothing to pick, nor halo/props to set
+  const shown = (cafe?.others ?? []).filter((o) => !OWN_RIG.has(o.orig.name));
+  box.classList.toggle("hidden", !shown.length);
   if (partIndex() >= 0 && !cafe?.others[partIndex()]) setPickMode("model");
   for (const [i, o] of (cafe?.others ?? []).entries()) {
+    if (!shown.includes(o)) continue;
     const chip = document.createElement("button");
     chip.className = "chip";
     chip.title = `更改 ${title(o.orig)} 所扮演的角色`;
@@ -3194,7 +2950,7 @@ function syncCafeWith() {
 async function setParticipant(i, entry) {
   if (!cafe || !entry) return;
   const c = cafe, o = c.others[i];
-  if (o.entry === entry) return;
+  if (o.entry === entry || !canPair(o.orig, entry)) return;
   $("bar-fill").style.width = "0";
   show("loading");
   try {
@@ -3217,8 +2973,9 @@ async function setParticipant(i, entry) {
 }
 function fillAnimOptions() {
   const clips = driver().clips;
-  $("anim").replaceChildren(...clips.map((c) => new Option(zhClip(c.name, furnitureZh), c.name)));
+  $("anim").replaceChildren(...clips.map((c) => new Option(c.name, c.name)));
   $("anim").value = action ? action.getClip().name : "";
+  rebuildPreviews();
 }
 function clearCafe() {
   if (!cafe) return false;
@@ -3233,8 +2990,6 @@ function clearCafe() {
 }
 async function loadCafe(id, picks = new Map()) {
   const token = ++cafeToken;
-  // 互动数据是延后加载的：深链接进来时先等它到齐
-  await cafeReady.catch(() => {});
   const it = cafeData?.interactions.find((x) => x.id === id);
   if (!it || !model) {
     if (clearCafe() && model) setClips();
@@ -3266,13 +3021,14 @@ async function loadCafe(id, picks = new Map()) {
     for (const slot of it.studentSlots) {
       if (slot === mainSlot) continue;
       if (!byFile.get(slot.studentGlb)) { console.warn(`[cafe] no model for ${slot.studentGlb}`); continue; }
-      others.push(await buildOther(it, clipName, slot, await motions(slot), picks.get(slot.trackName)));
+      const pick = picks.get(slot.trackName);
+      others.push(await buildOther(it, clipName, slot, await motions(slot), canPair(byFile.get(slot.studentGlb), pick) ? pick : undefined));
     }
     if (token !== cafeToken || driver() !== host) throw Object.assign(new Error("superseded"), { name: "AbortError" });
 
     clearCafe();
     host.clips.push(new THREE.AnimationClip(clipName, it.duration,
-      [...toTracks(spliceTracks(mainAnims, mainSlot.segments, fitsUnder(host.root))), ...(it.kind === "victory" ? [] : mouthTracks(host, mainSlot))]));
+      [...toTracks(spliceTracks(mainAnims, mainSlot.segments, fitsUnder(host.root))), ...(it.kind === "victory" || it.kind === "field" ? [] : mouthTracks(host, mainSlot))]));
     placeMain(mainSlot.anchor?.position, mainSlot.anchor?.yaw);
     let furnRun = null;
     if (furn) {
@@ -3287,6 +3043,7 @@ async function loadCafe(id, picks = new Map()) {
     }
     others.forEach(attachOther);
     cafe = { it, host, clipName, furn: furnRun, others };
+    applyFurniture();
     applyLook();
     fillAnimOptions();
     playClip(clipName);
@@ -3325,7 +3082,7 @@ function stepCafe(dt) {
     o.donor.mixer.update(0);
     if (o.swap) {
       o.shown.mixer.update(dt); // the model's own idle, for bones the donor doesn't have
-      applySwap(o.shown, o.swap);
+      applySwap(o.shown, o.swap, o.action.getClip());
       for (const { mesh } of o.swap.mouths) mesh.visible = mesh.morphTargetInfluences[0] < 0.99999;
     }
     propsFor(o.donor, o.shown, o.swap, o.props, o.action.getClip());
@@ -3339,12 +3096,454 @@ function stepCafe(dt) {
 }
 $("cafe").addEventListener("change", (e) => loadCafe(e.target.value));
 
+// ---------- animation previews (issue #3) ----------
+// A panel of live previews, one tile per clip of whoever drives the motion (so a motion swap previews the
+// borrowed motion on this model). Nothing is pre-rendered and nothing is loaded twice: just before a tile is
+// drawn the same puppet is posed to that tile's clip and time through the normal step(), rendered by the main
+// renderer and copied into the tile's own canvas, then the main pose is put back. Only the tiles that are due
+// are redrawn each frame, within a time budget.
+const PREVIEWS_KEY = "ba-viewer-previews";
+const PREVIEW_FPS = 15, PREVIEW_BUDGET_MS = 5;
+const PREVIEW_FAMILIES = [
+  ["all", "All", () => true],
+  ["cafe", "Cafe", (n) => /^(Cafe|Field|Public|Lobby)/i.test(n)],
+  ["battle", "Battle", (n) => /^(Normal|Stand|Kneel|Move|Enemy|Sit|Ground|Fly|Ride|Riding)_/i.test(n)],
+  ["ex", "EX", (n) => /^Exs/i.test(n)],
+  ["victory", "Victory", (n) => /^(Victory|Formation)/i.test(n)],
+  ["vital", "Vital", (n) => /^Vital/i.test(n)],
+];
+const previewFamily = (name) => PREVIEW_FAMILIES.slice(1).find(([, , test]) => test(name))?.[0] ?? "other";
+// Interactions (furniture, victory, field) come after the animations in All, and have their own filter. Each one
+// needs its furniture, motion file and partner students, so it's only built (in the background, hidden) once its
+// tile is in view, one at a time, and kept until the model or motion changes.
+let previewTiles = [];       // { kind: "clip" | "it", key, clip | it, el, view, status, drawnAt }
+const previewInteractions = new Map(); // interaction id -> built preview | { loading } | { error }
+let previewFilter = "all";
+let previewFramingKey = "";  // model + motion the cached framings belong to
+const previewFraming = new Map(); // clip name -> { center, dist }
+const previewCam = new THREE.PerspectiveCamera(30, 1, 0.01, 100);
+const previewStart = performance.now();
+try {
+  if (localStorage.getItem(PREVIEWS_KEY) === "1") { $("previews").classList.remove("hidden"); $("stage").classList.add("previews-on"); }
+} catch {}
+$("previews-btn").setAttribute("aria-expanded", String(previewsOpen()));
+resize(); // the panel may have been restored open
+
+function setPreviewsOpen(open) {
+  $("previews").classList.toggle("hidden", !open);
+  $("stage").classList.toggle("previews-on", open);
+  $("previews-btn").setAttribute("aria-expanded", String(open));
+  try { open ? localStorage.setItem(PREVIEWS_KEY, "1") : localStorage.removeItem(PREVIEWS_KEY); } catch {}
+  resize();
+  rebuildPreviews();
+  if (open) markCurrentPreview(true, "instant"); // straight to what's playing (picked while the panel was closed)
+}
+$("previews-btn").addEventListener("click", () => setPreviewsOpen(true));
+$("previews-close").addEventListener("click", () => setPreviewsOpen(false));
+$("previews-list").addEventListener("click", (e) => {
+  const tile = e.target.closest(".preview-tile");
+  if (!tile || !model) return;
+  if (tile.dataset.interaction) { if (tile.dataset.interaction !== cafe?.it.id) loadCafe(tile.dataset.interaction); }
+  else playClip(tile.dataset.clip);
+});
+$("previews-filters").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-family]");
+  if (!b) return;
+  previewFilter = b.dataset.family;
+  rebuildPreviews();
+});
+// anything that changes how the model looks (shader, outlines, halo, props, background, MX sliders, theme)
+const lookChanged = () => {
+  previewsDirty = true;
+  for (const pc of previewInteractions.values()) if (pc.it) pc.lookStale = true;
+};
+for (const id of ["controls", "mx-panel"]) {
+  $(id).addEventListener("input", lookChanged);
+  $(id).addEventListener("change", lookChanged);
+}
+new MutationObserver(() => { previewsDirty = true; }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { previewsDirty = true; });
+document.addEventListener("visibilitychange", () => { previewsDirty = true; });
+queueMicrotask(rebuildPreviews); // after the rest of the module has set up (the empty-state note)
+
+// Rebuild the tiles for the current clip list (after loading, a motion change, or entering/leaving an interaction).
+function rebuildPreviews() {
+  const list = $("previews-list"), note = $("previews-note");
+  previewsDirty = true;
+  if (!previewsOpen()) return;
+  const key = `${current?.name}|${motionSrc?.name}`;
+  const newList = key !== previewFramingKey; // another model or motion
+  if (newList) {
+    previewFramingKey = key;
+    previewFraming.clear();
+    disposePreviewInteractions();
+  }
+  // during an interaction the driver's clips include its spliced timeline: that one's an interaction tile instead
+  const clips = model ? driver().clips.filter((c) => c.name !== cafe?.clipName) : [];
+  const src = motionSrc ?? current; // like the Interaction menu: with a motion swap, the motion student's
+  const its = model ? (cafeByFile.get(src?.file) ?? []) : [];
+  const why = !model ? "Pick a student to preview their animations." : !clips.length && !its.length ? "No animations." : "";
+  note.textContent = why;
+  note.classList.toggle("hidden", !why);
+  // filter chips: only the kinds this clip list has
+  const families = new Set(clips.map((c) => previewFamily(c.name)));
+  if (its.length) families.add("interactions");
+  if (previewFilter !== "all" && !families.has(previewFilter)) previewFilter = "all";
+  const chips = [...PREVIEW_FAMILIES.map(([id, label]) => [id, label]), ["other", "Other"], ["interactions", `Interactions (${its.length})`]]
+    .filter(([id]) => id === "all" || families.has(id));
+  $("previews-filters").replaceChildren(...(clips.length ? chips : []).map(([id, label]) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.dataset.family = id;
+    b.textContent = label;
+    b.setAttribute("aria-pressed", String(id === previewFilter));
+    return b;
+  }));
+  const itItems = its.map((it) => ({ kind: "it", key: `it:${it.id}`, it, label: `${it.kind === "victory" ? "🏆" : "☕"} ${cafeLabel(it, src.file)}` }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+  const clipItems = clips.filter((c) => previewFilter === "all" || previewFamily(c.name) === previewFilter)
+    .map((clip) => ({ kind: "clip", key: clip.name, clip, label: clip.name }));
+  const items = previewFilter === "interactions" ? itItems : previewFilter === "all" ? [...clipItems, ...itItems] : clipItems;
+  const total = clips.length + its.length;
+  $("previews-count").textContent = clips.length || its.length ? `${items.length}${items.length !== total ? ` of ${total}` : ""}` : "";
+  previewTiles = items.map((item) => {
+    const el = document.createElement("button");
+    el.type = "button";
+    el.className = "preview-tile";
+    if (item.kind === "clip") el.dataset.clip = item.clip.name;
+    else el.dataset.interaction = item.it.id;
+    el.title = item.kind === "clip" ? `Play ${item.label}` : `Open ${item.label}`;
+    const view = document.createElement("span");
+    view.className = "preview-view";
+    const cv = document.createElement("canvas");
+    const status = document.createElement("span");
+    status.className = "preview-status";
+    view.append(cv, status);
+    const name = document.createElement("span");
+    name.className = "preview-name";
+    name.textContent = item.label;
+    el.append(view, name);
+    return { ...item, el, view, canvas: cv, ctx: cv.getContext("2d"), status, drawnAt: -Infinity };
+  });
+  list.replaceChildren(...previewTiles.map((t) => t.el));
+  markCurrentPreview(newList, "instant"); // a new model's list opens on what's playing
+}
+// Highlight the playing animation's tile; reveal: also scroll it into view — when the animation changes (e.g. from
+// the Animation menu), the model or motion changes, or the panel opens (on phones it covers that menu, so it's
+// closed while picking). Not on other rebuilds (a filter change keeps the scroll position).
+function markCurrentPreview(reveal = false, behavior = "smooth") {
+  const name = action?.getClip().name;
+  let cur = null;
+  for (const t of previewTiles) {
+    const on = t.kind === "clip" ? t.clip.name === name : cafe?.it.id === t.it.id;
+    t.el.setAttribute("aria-current", String(on));
+    if (on) cur = t;
+  }
+  if (!reveal || !cur || !previewsOpen()) return;
+  const list = $("previews-list"), lr = list.getBoundingClientRect(), r = cur.el.getBoundingClientRect();
+  if (r.top >= lr.top && r.bottom <= lr.bottom) return; // already in view
+  // centre it in the list (only the list scrolls, never the page)
+  list.scrollTo({ top: list.scrollTop + (r.top - lr.top) - (lr.height - r.height) / 2, behavior });
+}
+
+// Build an interaction for previewing: the same parts loadCafe builds (the student's part spliced onto whoever
+// drives the motion, the furniture's animation, the other students), added to the scene but hidden. Nothing
+// global changes; enterPreviewInteraction makes it the current interaction only while its tile is drawn.
+async function buildPreviewInteraction(it) {
+  const host = driver(), file = host.entry.file;
+  const mainSlot = it.studentSlots.find((sl) => sl.studentGlb === file);
+  if (!mainSlot) throw new Error("not this student's interaction");
+  const motions = async (slot) => (slot.motionGlb ? (await new GLTFLoader().parseAsync(await fetchAsset(slot.motionGlb), "")).animations : null);
+  const clipName = `preview: ${it.id}`;
+  let furn = null;
+  const others = [];
+  try {
+    const mainAnims = (await motions(mainSlot)) ?? [...host.clips];
+    if (it.furnitureGlb) furn = furniturePuppet(await new GLTFLoader().parseAsync(await fetchAsset(it.furnitureGlb), ""), it.furnitureId);
+    for (const slot of it.studentSlots) {
+      if (slot === mainSlot || !byFile.get(slot.studentGlb)) continue;
+      others.push(await buildOther(it, clipName, slot, await motions(slot)));
+    }
+    const clip = new THREE.AnimationClip(clipName, it.duration,
+      [...toTracks(spliceTracks(mainAnims, mainSlot.segments, fitsUnder(host.root))), ...(it.kind === "victory" || it.kind === "field" ? [] : mouthTracks(host, mainSlot))]);
+    let furnRun = null;
+    if (furn) {
+      const acc = new Map(), fits = fitsUnder(furn.root);
+      for (const tr of it.furnitureTracks) spliceTracks(furn.clips, tr.segments, fits, acc);
+      const a = furn.mixer.clipAction(new THREE.AnimationClip(it.furnitureId, it.duration, toTracks(acc)));
+      a.setLoop(THREE.LoopRepeat, Infinity);
+      a.play();
+      scene.add(furn.root);
+      furnRun = { p: furn, action: a };
+    }
+    others.forEach(attachOther);
+    const pc = { it, host, clipName, clip, mainSlot, furn: furnRun, others, lookStale: true };
+    pc.roots = [furnRun?.p.root, ...others.flatMap(otherPuppets).map((p) => p.root)].filter(Boolean);
+    for (const r of pc.roots) r.visible = false;
+    return pc;
+  } catch (e) {
+    if (furn) disposePuppet(furn);
+    others.forEach(disposeOther);
+    throw e;
+  }
+}
+// Make pc the current interaction (its parts shown, the student at its slot); returns the undo.
+function enterPreviewInteraction(pc) {
+  const saved = cafe;
+  cafe = pc;
+  for (const r of pc.roots) r.visible = true;
+  if (pc.furn) pc.furn.p.root.visible = !["nofurn", "none"].includes($("props").value);
+  placeMain(pc.mainSlot.anchor?.position, pc.mainSlot.anchor?.yaw);
+  if (pc.lookStale) { applyLook(); pc.lookStale = false; } // shader / outlines / halo on its parts
+  return () => {
+    for (const r of pc.roots) r.visible = false;
+    placeMain(null);
+    cafe = saved;
+  };
+}
+function disposePreviewInteractions() {
+  for (const pc of previewInteractions.values()) {
+    if (!pc.it) continue; // still loading (it's dropped when it finishes) or failed
+    if (pc.furn) disposePuppet(pc.furn.p);
+    pc.others.forEach(disposeOther);
+  }
+  previewInteractions.clear();
+}
+// Load one interaction at a time, for a tile in view; its tile is redrawn when it's ready.
+let previewLoading = false;
+function loadPreviewInteraction(tile) {
+  if (previewLoading || previewInteractions.has(tile.it.id)) return;
+  previewLoading = true;
+  const key = previewFramingKey, id = tile.it.id;
+  previewInteractions.set(id, { loading: true });
+  tile.status.textContent = "加载中…";
+  buildPreviewInteraction(tile.it).then((pc) => {
+    if (key !== previewFramingKey || previewInteractions.get(id)?.loading !== true) {
+      // the model or motion changed meanwhile
+      if (pc.furn) disposePuppet(pc.furn.p);
+      pc.others.forEach(disposeOther);
+      return;
+    }
+    previewInteractions.set(id, pc);
+    for (const t of previewTiles) if (t.kind === "it" && t.it.id === id) { t.status.textContent = ""; t.drawnAt = -Infinity; }
+  }, (e) => {
+    console.warn(`[previews] ${id}: ${e.message}`);
+    if (key === previewFramingKey) previewInteractions.set(id, { error: true });
+    for (const t of previewTiles) if (t.kind === "it" && t.it.id === id) t.status.textContent = "加载失败";
+  }).finally(() => { previewLoading = false; });
+}
+// While an interaction is open in the main view, tiles are drawn without it: its parts are hidden and the student
+// is back at the origin for the tiles, then everything is put back for the main view.
+function suspendCafe() {
+  if (!cafe) return null;
+  const roots = cafeLook().puppets.map((p) => p.root);
+  const s = { cafe, roots, visible: roots.map((r) => r.visible), pos: model.root.position.toArray(), yaw: model.root.rotation.y };
+  for (const r of roots) r.visible = false;
+  placeMain(null);
+  cafe = null;
+  return s;
+}
+function resumeCafe(s) {
+  if (!s) return;
+  cafe = s.cafe;
+  s.roots.forEach((r, i) => { r.visible = s.visible[i]; });
+  placeMain(s.pos, s.yaw);
+}
+// Pose a tile (a clip, or a built interaction) at time t; returns the undo (then step(0) re-poses the main view).
+function poseTile(tile, t) {
+  if (tile.kind === "clip") return posePreview(tile.clip, t);
+  const pc = previewInteractions.get(tile.it.id);
+  const leave = enterPreviewInteraction(pc);
+  const restore = posePreview(pc.clip, t);
+  return () => { restore(); leave(); };
+}
+const tileDuration = (tile) => (tile.kind === "clip" ? tile.clip.duration : tile.it.duration) || 0;
+
+// Pose everything (model, motion donor, borrowed props, mouths) as clip at time t; returns a function that puts
+// the main animation back (call step(0) afterwards to re-pose it).
+function posePreview(clip, t) {
+  const main = action;
+  const saved = main && { time: main.time, enabled: main.enabled, paused: main.paused };
+  const tileAction = driver().mixer.clipAction(clip);
+  if (tileAction !== main) {
+    if (main) main.enabled = false;
+    tileAction.setLoop(THREE.LoopRepeat, Infinity);
+    tileAction.play();
+    tileAction.setEffectiveWeight(1);
+  }
+  tileAction.enabled = true;
+  tileAction.paused = false;
+  tileAction.time = t;
+  action = tileAction;
+  step(0);
+  return () => {
+    if (tileAction !== main) tileAction.enabled = false;
+    action = main;
+    if (main) Object.assign(main, saved);
+  };
+}
+// Front view framing a tile's whole motion (sampled at a few points), like Reset camera's straight-on view.
+function previewFramingFor(tile) {
+  let f = previewFraming.get(tile.key);
+  if (f) return f;
+  // the student only, like Reset camera: props are left out (some clips park a hidden weapon tens of metres
+  // away, e.g. Hoshino's Victory clips)
+  const box = new THREE.Box3(), dur = tileDuration(tile), v = new THREE.Vector3();
+  const shown = (o) => { for (let a = o; a; a = a.parent) if (!a.visible) return false; return true; };
+  for (const s of dur > 0 ? [0, 0.2, 0.4, 0.6, 0.8, 0.97] : [0]) {
+    const restore = poseTile(tile, dur * s);
+    // interactions: the other students and furniture too
+    const puppets = [model, ...(swap ? [swap.donor] : []), ...cafeLook().puppets];
+    const props = new Set(puppets.flatMap((p) => p.props ?? []));
+    const body = (o) => o.isMesh && !o.userData.isOutline && !props.has(o) && o.layers.test(camera.layers)
+      && !(o.morphTargetInfluences?.length === 1 && o.morphTargetInfluences[0] > 0.999) && shown(o);
+    for (const root of [model.root, ...cafeLook().puppets.map((p) => p.root)]) root.traverse((o) => {
+      if (!body(o)) return;
+      const pos = o.geometry.attributes.position, stride = Math.max(1, Math.floor(pos.count / 800));
+      for (let i = 0; i < pos.count; i += stride) {
+        v.fromBufferAttribute(pos, i);
+        if (o.isSkinnedMesh) o.applyBoneTransform(i, v);
+        box.expandByPoint(v.applyMatrix4(o.matrixWorld));
+      }
+    });
+    restore();
+  }
+  if (box.isEmpty()) box.setFromObject(model.root);
+  const size = box.getSize(new THREE.Vector3()), center = box.getCenter(new THREE.Vector3());
+  const tan = Math.tan(THREE.MathUtils.degToRad(previewCam.fov / 2));
+  const dist = (Math.max(size.y, size.x, 0.1) / 2 / tan) * 1.12 + size.z / 2;
+  f = { center, dist };
+  previewFraming.set(tile.key, f);
+  return f;
+}
+function freshSkeletons() {
+  const done = new Set();
+  for (const p of [model, ...(swap ? [swap.donor] : []), ...cafeLook().puppets]) {
+    p.root.traverse((o) => {
+      if (o.isSkinnedMesh && !done.has(o.skeleton)) { o.skeleton.update(); done.add(o.skeleton); }
+    });
+  }
+}
+// Draw the panel's tiles: called every frame before the main view is drawn; leaves the main pose as it found it.
+// Each tile has its own small 2D canvas inside the panel, so tiles scroll with the panel natively (on phones the
+// browser scrolls it without waiting for the page). A tile is rendered by the main renderer into a scratch corner
+// of the main canvas that the (solid) panel covers, then copied into the tile's canvas. Scrolling draws nothing.
+function drawPreviews(now) {
+  if (!previewsOpen() || exporting || document.hidden) return;
+  if (previewsDirty) { for (const t of previewTiles) t.drawnAt = -Infinity; previewsDirty = false; } // redraw them all
+  if (!model || !previewTiles.length) return;
+  const lr = $("previews-list").getBoundingClientRect();
+  const visible = previewTiles.filter((t) => {
+    const r = t.view.getBoundingClientRect();
+    return r.bottom > lr.top && r.top < lr.bottom && r.width > 0;
+  });
+  perf.inView = visible.length; // every tile in view animates; the frame budget below keeps the main view smooth
+  // interactions in view that aren't built yet: start loading one; they're drawn once ready
+  const ready = (t) => t.kind === "clip" || previewInteractions.get(t.it.id)?.it;
+  const waiting = visible.find((t) => !ready(t) && !previewInteractions.has(t.it.id));
+  if (waiting) loadPreviewInteraction(waiting);
+  // never-drawn tiles first (just scrolled into view), then the most overdue
+  const due = visible.filter((t) => ready(t) && (t.drawnAt === -Infinity || now - t.drawnAt >= 1000 / PREVIEW_FPS))
+    .sort((a, b) => a.drawnAt - b.drawnAt);
+  if (!due.length) return;
+  const cr = canvas.getBoundingClientRect(), pr = $("previews").getBoundingClientRect();
+  const savedRes = outlineUniforms.uRes.value.clone(), savedWidth = outlineUniforms.uWidth.value;
+  const savedGround = ground.visible, savedShadowUpdate = renderer.shadowMap.autoUpdate;
+  ground.visible = false;                // no ground shadow in the tiles,
+  renderer.shadowMap.autoUpdate = false; // and no shadow pass per tile
+  const speed = Number($("speed").value) || 1, px = renderer.getPixelRatio();
+  renderer.setScissorTest(true);
+  const start = performance.now();
+  const real = suspendCafe();
+  let drawn = 0;
+  for (const t of due) {
+    if (drawn && performance.now() - start > PREVIEW_BUDGET_MS) break; // the rest next frame
+    const vr = t.view.getBoundingClientRect(), w = vr.width, h = vr.height;
+    const cw = Math.max(1, Math.round(w * px)), ch = Math.max(1, Math.round(h * px));
+    if (t.canvas.width !== cw || t.canvas.height !== ch) { t.canvas.width = cw; t.canvas.height = ch; }
+    const dur = tileDuration(t);
+    const time = dur > 0 ? (((now - previewStart) / 1000) * speed) % dur : 0;
+    const f = previewFramingFor(t);
+    const restore = poseTile(t, time);
+    // scratch box: the panel's top-left corner of the main canvas (canvas px from the bottom for the viewport)
+    const x = pr.left - cr.left, top = pr.top - cr.top, y = cr.height - top - h;
+    renderer.setViewport(x, y, w, h);
+    renderer.setScissor(x, y, w, h);
+    previewCam.aspect = w / Math.max(1, h);
+    previewCam.near = f.dist / 100;
+    previewCam.far = f.dist * 20;
+    previewCam.position.set(f.center.x, f.center.y + f.dist * 0.04, f.center.z + f.dist);
+    previewCam.lookAt(f.center);
+    previewCam.updateProjectionMatrix();
+    outlineUniforms.uRes.value.set(w * px, h * px);
+    outlineUniforms.uWidth.value = savedWidth * 0.75;
+    // three.js refreshes a skeleton's bone matrices at most once per render frame it counts, and the main
+    // view's render (with its shadow pass) can leave them marked fresh with the main pose: without this the
+    // first tile drawn after it showed the main animation. Refresh them for this tile's pose.
+    freshSkeletons();
+    withSelectedMouth(() => renderer.render(scene, previewCam));
+    t.ctx.drawImage(canvas, x * px, top * px, w * px, h * px, 0, 0, cw, ch);
+    restore();
+    t.drawnAt = now;
+    drawn++;
+    if (perf.on) perf.tiles.push({ now, v: 1 });
+  }
+  resumeCafe(real);
+  outlineUniforms.uRes.value.copy(savedRes);
+  outlineUniforms.uWidth.value = savedWidth;
+  ground.visible = savedGround;
+  renderer.shadowMap.autoUpdate = savedShadowUpdate;
+  renderer.setScissorTest(false);
+  step(0); // the main pose back
+  freshSkeletons(); // and its bone matrices, for the main view's render right after
+}
+
+// ---------- performance overlay (D) ----------
+// Frame rate and where the time goes over the last second: the main view (posing + drawing it) and the previews
+// panel (posing + drawing tiles). Times are CPU time on this thread; GPU work they queue isn't included, but
+// shows up as a lower frame rate.
+const PERF_KEY = "ba-viewer-perf";
+const perf = { on: false, frames: [], main: [], previews: [], tiles: [], inView: 0, shown: 0, calls: 0, triangles: 0 };
+// Off by default; D turns it on or off, and that's remembered.
+function togglePerf(on = !perf.on) {
+  perf.on = on;
+  $("perf").classList.toggle("hidden", !on);
+  try { on ? localStorage.setItem(PERF_KEY, "1") : localStorage.removeItem(PERF_KEY); } catch {}
+}
+let perfSaved = null;
+try { perfSaved = localStorage.getItem(PERF_KEY); } catch {}
+togglePerf(perfSaved === "1");
+// no D key on phones: tapping the time readout toggles it too (it isn't otherwise interactive)
+$("time").addEventListener("click", () => togglePerf());
+const lastSecond = (arr, now) => { while (arr.length && now - arr[0].now > 1000) arr.shift(); return arr; };
+function perfFrame(now, mainMs, previewsMs) {
+  if (!perf.on) return;
+  perf.frames.push({ now, v: 0 });
+  perf.main.push({ now, v: mainMs });
+  perf.previews.push({ now, v: previewsMs });
+  for (const a of [perf.frames, perf.main, perf.previews, perf.tiles]) lastSecond(a, now);
+  if (now - perf.shown < 250) return; // refresh the text 4 times a second
+  perf.shown = now;
+  const f = perf.frames, n = f.length;
+  const gaps = f.slice(1).map((x, i) => x.now - f[i].now);
+  const avg = (a) => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0);
+  const ms = (a) => avg(a.map((x) => x.v)).toFixed(1);
+  const fps = n > 1 ? ((n - 1) * 1000) / Math.max(1, f[n - 1].now - f[0].now) : 0;
+  const lines = [
+    `${fps.toFixed(0).padStart(3)} fps   frame ${avg(gaps).toFixed(1)} ms, slowest ${Math.max(0, ...gaps).toFixed(1)} ms`,
+    `main      ${ms(perf.main)} ms/frame   ${perf.calls} draws, ${(perf.triangles / 1000).toFixed(0)}k tris`,
+  ];
+  if (previewsOpen()) lines.push(`previews  ${ms(perf.previews)} ms/frame   ${perf.tiles.length} tiles/s   ${perf.inView} in view`);
+  $("perf").textContent = lines.join("\n");
+}
+
 // ---------- render loop ----------
 const clock = new THREE.Clock();
 let uiTick = 0;
 renderer.setAnimationLoop(() => {
   if (exporting) return;
   const dt = clock.getDelta();
+  const t0 = performance.now();
   if (model) {
     if (playing && !scrubbing) step(dt * Number($("speed").value));
     if (action && ++uiTick % 4 === 0) {
@@ -3355,31 +3554,31 @@ renderer.setAnimationLoop(() => {
     }
   }
   controls.update();
-  // 枪械/光环来源下拉：除了 change 事件，这里再兜底轮询一次（事件的时序在某些情况下会漏）
-  if (++uiTick % 30 === 0) {
-    try {
-      applyPartOverrides();
-      if (location.search.includes("partsdebug")) {
-        let b = document.getElementById("__partbar");
-        if (!b) {
-          b = document.createElement("pre");
-          b.id = "__partbar";
-          b.style.cssText = "position:fixed;left:0;top:0;z-index:9999;background:#000c;color:#0f0;font:12px monospace;padding:4px;margin:0";
-          document.body.append(b);
-        }
-        const pick = partChoice("gun");
-        const c = partClones.gun[0];
-        let box = "";
-        if (c) { const bb = new THREE.Box3().setFromObject(c); const s = bb.getSize(new THREE.Vector3()); const m = bb.getCenter(new THREE.Vector3()); box = ` box=${s.x.toFixed(2)},${s.y.toFixed(2)},${s.z.toFixed(2)} at=${m.x.toFixed(2)},${m.y.toFixed(2)},${m.z.toFixed(2)}`; }
-        b.textContent = `pick=${pick === "off" ? "off" : pick?.name ?? "空"} clones=${partClones.gun.length} vis=${c ? c.visible : "-"} model=${!!model}` + box;
-        document.title = b.textContent;
-      }
-    } catch (e) {
-      console.warn("部件来源刷新失败", e);
-    }
+  const t1 = performance.now();
+  drawPreviews(t1); // poses tiles in turn, then restores the main pose
+  const t2 = performance.now();
+  // the main view: the stage left of the previews panel (all of it when the panel is closed); on narrow screens an
+  // open panel covers the stage, so the main view isn't drawn under it
+  if (!(previewsOpen() && narrowStage())) {
+    const { w, h } = mainSize();
+    renderer.setScissorTest(true);
+    renderer.setViewport(0, 0, w, h);
+    renderer.setScissor(0, 0, w, h);
+    withSelectedMouth(() => renderer.render(scene, camera));
+    renderer.setScissorTest(false);
+    perf.calls = renderer.info.render.calls;
+    perf.triangles = renderer.info.render.triangles;
   }
-  renderer.render(scene, camera);
+  const t3 = performance.now();
+  perfFrame(t3, t1 - t0 + (t3 - t2), t2 - t1);
 });
 
 await refreshCacheState();
 fromHash();
+
+
+
+
+
+
+
