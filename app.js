@@ -1,7 +1,7 @@
 import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
-import { zhClip } from "./labels-zh.js?v=mx66mpol";
+import { zhClip } from "./labels-zh.js?v=mx674v31";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -81,16 +81,24 @@ const localUrl = (path) =>
 const mirrorList = (path) => {
   const enc = path.split("/").map(encodeURIComponent).join("/");
   const raw = repoUrl(path);
+  const gh = `https://cdn.jsdelivr.net/gh/${manifest.repo}@${manifest.commit}/${enc}`;
+  // 国内能直连的几条：jsDelivr 的国内镜像站（jsdmirror / onmicrosoft）、jsDelivr 各节点、GitHub raw、两个反代。
+  // 顺序只决定探测先后，真正用哪几条由 probeRange 的实测耗时决定（只有回 206 的才会被并行下载采用）。
   return [
     localUrl(path),
+    gh.replace("cdn.jsdelivr.net", "cdn.jsdmirror.com"),
+    gh,
+    gh.replace("cdn.jsdelivr.net", "fastly.jsdelivr.net"),
+    gh.replace("cdn.jsdelivr.net", "testingcf.jsdelivr.net"),
+    gh.replace("cdn.jsdelivr.net", "gcore.jsdelivr.net"),
+    gh.replace("https://cdn.jsdelivr.net/gh/", "https://jsd.onmicrosoft.cn/gh/"),
     raw,
-    `https://cdn.jsdelivr.net/gh/${manifest.repo}@${manifest.commit}/${enc}`,
     `https://gh-proxy.com/${raw}`,
     `https://ghproxy.net/${raw}`,
   ];
 };
-const namesZh = await fetch("./names-zh.json?v=mx66mpol").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
-const furnitureZh = await fetch("./furniture-zh.json?v=mx66mpol").then((r) => r.json()).catch(() => ({}));
+const namesZh = await fetch("./names-zh.json?v=mx674v31").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
+const furnitureZh = await fetch("./furniture-zh.json?v=mx674v31").then((r) => r.json()).catch(() => ({}));
 const ZH_BASE = namesZh.bases || {};
 const ZH_VARIANT = namesZh.variants || {};
 const zhBase = (m) => ZH_BASE[m?.base] ?? m?.base ?? "";
