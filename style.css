@@ -425,3 +425,6 @@ kbd {
 /* ---------- 侧栏底部：按钮组窄屏换行 ---------- */
 .side-foot { flex-wrap: wrap; row-gap: 6px; }
 .side-foot #storage { flex: 1 1 auto; min-width: 90px; }
+
+/* ---------- 首次加载占位 ---------- */
+.loading-row { padding: 14px 12px; color: var(--muted); font-size: 12.5px; list-style: none; }

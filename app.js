@@ -1,6 +1,7 @@
 import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
+import { zhClip } from "./labels-zh.js";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -89,6 +90,7 @@ const mirrorList = (path) => {
   ];
 };
 const namesZh = await fetch("./names-zh.json").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
+const furnitureZh = await fetch("./furniture-zh.json").then((r) => r.json()).catch(() => ({}));
 const ZH_BASE = namesZh.bases || {};
 const ZH_VARIANT = namesZh.variants || {};
 const zhBase = (m) => ZH_BASE[m?.base] ?? m?.base ?? "";
@@ -256,7 +258,7 @@ function renderList() {
     }
     const meta = document.createElement("span");
     meta.className = "meta" + (cached.has(m.name) ? " cached" : "");
-    meta.textContent = cached.has(m.name) ? "已缓存" : fmtMB(m.size);
+    meta.textContent = cached.has(m.name) ? "已下载" : fmtMB(m.size);
     b.append(meta);
     group.append(b);
   }
@@ -1967,7 +1969,7 @@ async function load(modelEntry, motionEntry, wantAnim) {
 function setClips(wantAnim) {
   const clips = driver().clips;
   const sel = $("anim");
-  sel.replaceChildren(...clips.map((c) => new Option(c.name, c.name)));
+  sel.replaceChildren(...clips.map((c) => new Option(zhClip(c.name, furnitureZh), c.name)));
   if (!clips.length) sel.append(new Option("没有动画", ""));
   sel.disabled = !clips.length;
   const pick = [wantAnim, "Cafe_Idle", "Normal_Idle", "Formation_Idle"].find((n) => n && clips.some((c) => c.name === n));
@@ -2416,7 +2418,7 @@ function framePosedModel(moveCamera, steady) {
 // ---------- controls ----------
 function syncPlayButton() {
   $("play").textContent = playing ? "❚❚" : "▶";
-  $("play").setAttribute("aria-label", playing ? "Pause" : "Play");
+  $("play").setAttribute("aria-label", playing ? "暂停" : "播放");
 }
 function togglePlay() {
   if (!action) return;
@@ -2562,12 +2564,12 @@ const exportRenderer = {
     const motion = motionSrc ? ` + ${title(motionSrc)}` : "";
     return {
       ready: !!model,
-      clip: clip?.name ?? "",
+      clip: zhClip(clip?.name ?? "", furnitureZh),
       duration: clip?.duration ?? 0,
       time: action ? action.time % (clip.duration || 1) : 0,
       speed: Number($("speed").value) || 1,
       viewportAspect: mainSize().w / mainSize().h,
-      base: `${title(current) ?? "model"}${motion}${clip ? " - " + clip.name : ""}`,
+      base: `${title(current) ?? "模型"}${motion}${clip ? " - " + zhClip(clip.name, furnitureZh) : ""}`,
     };
   },
   // width / height for the "Model" aspect
@@ -2784,6 +2786,7 @@ function fromHash() {
 }
 addEventListener("hashchange", fromHash);
 
+
 // ---------- cafe furniture interactions ----------
 // furniture/cafe_interactions.json describes each interaction as a looping timeline: clip segments for the
 // furniture and for each student slot, plus mouth-change events. The segments are spliced into one clip per
@@ -2913,13 +2916,13 @@ async function fetchAsset(path, signal) {
 // interactions for the same students: the BgmTrack performance and an idle loop between songs.
 const songFurniture = new Set((cafeData?.interactions ?? []).filter((it) => /__BgmTrack_/.test(it.id)).map((it) => it.furnitureId));
 function cafeLabel(it, file) {
-  let name = it.kind === "victory" ? `Victory${it.variant ? ` (${it.variant})` : ""}` : it.name ?? furnitureNames[it.furnitureId] ?? it.furnitureId.replace(/^my_/, "").replace(/_/g, " ");
-  if (/__BgmTrack_/.test(it.id)) name += " (performance)";
-  else if (songFurniture.has(it.furnitureId) && it.studentSlots.every((sl) => sl.segments.every((g) => /Idle/i.test(g.clip)))) name += " (idle)";
+  let name = it.kind === "victory" ? `胜利姿势${it.variant ? `（${ZH_VARIANT[it.variant] ?? it.variant}）` : ""}` : furnitureZh[it.furnitureId] ?? it.name ?? furnitureNames[it.furnitureId] ?? it.furnitureId.replace(/^my_/, "").replace(/_/g, " ");
+  if (/__BgmTrack_/.test(it.id)) name += "（演奏）";
+  else if (songFurniture.has(it.furnitureId) && it.studentSlots.every((sl) => sl.segments.every((g) => /Idle/i.test(g.clip)))) name += "（待机）";
   const seq = it.id.match(/__seq(\d+)$/);
-  const base = seq ? `${name} (part ${Number(seq[1]) + 1})` : name;
+  const base = seq ? `${name}（第 ${Number(seq[1]) + 1} 段）` : name;
   const others = it.studentSlots.filter((s) => s.studentGlb !== file).map((s) => title(byFile.get(s.studentGlb)) ?? s.studentGlb);
-  return others.length ? `${base} (with ${others.join(", ")})` : base;
+  return others.length ? `${base}（与 ${others.join("、")} 一起）` : base;
 }
 // tracks that bind to something under root (skips bones/nodes the model doesn't have)
 function fitsUnder(root) {
@@ -3188,7 +3191,7 @@ async function setParticipant(i, entry) {
 }
 function fillAnimOptions() {
   const clips = driver().clips;
-  $("anim").replaceChildren(...clips.map((c) => new Option(c.name, c.name)));
+  $("anim").replaceChildren(...clips.map((c) => new Option(zhClip(c.name, furnitureZh), c.name)));
   $("anim").value = action ? action.getClip().name : "";
   rebuildPreviews();
 }
@@ -3229,7 +3232,7 @@ async function loadCafe(id, picks = new Map()) {
     };
     const mainAnims = (await motions(mainSlot)) ?? [...host.clips];
     if (it.furnitureGlb) {
-      $("loading-text").textContent = `正在加载 ${furnitureNames[it.furnitureId] ?? it.furnitureId}…`;
+      $("loading-text").textContent = `正在加载 ${furnitureZh[it.furnitureId] ?? furnitureNames[it.furnitureId] ?? it.furnitureId}…`;
       furn = furniturePuppet(await new GLTFLoader().parseAsync(await fetchAsset(it.furnitureGlb), ""), it.furnitureId);
     }
     const clipName = `${it.kind === "victory" ? "🏆" : "☕"} ${cafeLabel(it, file)}`;
@@ -3320,12 +3323,12 @@ $("cafe").addEventListener("change", (e) => loadCafe(e.target.value));
 const PREVIEWS_KEY = "ba-viewer-previews";
 const PREVIEW_FPS = 15, PREVIEW_BUDGET_MS = 5;
 const PREVIEW_FAMILIES = [
-  ["all", "All", () => true],
-  ["cafe", "Cafe", (n) => /^(Cafe|Field|Public|Lobby)/i.test(n)],
-  ["battle", "Battle", (n) => /^(Normal|Stand|Kneel|Move|Enemy|Sit|Ground|Fly|Ride|Riding)_/i.test(n)],
-  ["ex", "EX", (n) => /^Exs/i.test(n)],
-  ["victory", "Victory", (n) => /^(Victory|Formation)/i.test(n)],
-  ["vital", "Vital", (n) => /^Vital/i.test(n)],
+  ["all", "全部", () => true],
+  ["cafe", "咖啡厅", (n) => /^(Cafe|Field|Public|Lobby)/i.test(n)],
+  ["battle", "临战", (n) => /^(Normal|Stand|Kneel|Move|Enemy|Sit|Ground|Fly|Ride|Riding)_/i.test(n)],
+  ["ex", "技能", (n) => /^Exs/i.test(n)],
+  ["victory", "胜利", (n) => /^(Victory|Formation)/i.test(n)],
+  ["vital", "受创", (n) => /^Vital/i.test(n)],
 ];
 const previewFamily = (name) => PREVIEW_FAMILIES.slice(1).find(([, , test]) => test(name))?.[0] ?? "other";
 // Interactions (furniture, victory, field) come after the animations in All, and have their own filter. Each one
@@ -3397,14 +3400,14 @@ function rebuildPreviews() {
   const clips = model ? driver().clips.filter((c) => c.name !== cafe?.clipName) : [];
   const src = motionSrc ?? current; // like the Interaction menu: with a motion swap, the motion student's
   const its = model ? (cafeByFile.get(src?.file) ?? []) : [];
-  const why = !model ? "Pick a student to preview their animations." : !clips.length && !its.length ? "No animations." : "";
+  const why = !model ? "选择一名学生以预览其动画。" : !clips.length && !its.length ? "没有动画。" : "";
   note.textContent = why;
   note.classList.toggle("hidden", !why);
   // filter chips: only the kinds this clip list has
   const families = new Set(clips.map((c) => previewFamily(c.name)));
   if (its.length) families.add("interactions");
   if (previewFilter !== "all" && !families.has(previewFilter)) previewFilter = "all";
-  const chips = [...PREVIEW_FAMILIES.map(([id, label]) => [id, label]), ["other", "Other"], ["interactions", `Interactions (${its.length})`]]
+  const chips = [...PREVIEW_FAMILIES.map(([id, label]) => [id, label]), ["other", "其他"], ["interactions", `互动（${its.length}）`]]
     .filter(([id]) => id === "all" || families.has(id));
   $("previews-filters").replaceChildren(...(clips.length ? chips : []).map(([id, label]) => {
     const b = document.createElement("button");
@@ -3417,17 +3420,17 @@ function rebuildPreviews() {
   const itItems = its.map((it) => ({ kind: "it", key: `it:${it.id}`, it, label: `${it.kind === "victory" ? "🏆" : "☕"} ${cafeLabel(it, src.file)}` }))
     .sort((a, b) => a.label.localeCompare(b.label));
   const clipItems = clips.filter((c) => previewFilter === "all" || previewFamily(c.name) === previewFilter)
-    .map((clip) => ({ kind: "clip", key: clip.name, clip, label: clip.name }));
+    .map((clip) => ({ kind: "clip", key: clip.name, clip, label: zhClip(clip.name, furnitureZh) }));
   const items = previewFilter === "interactions" ? itItems : previewFilter === "all" ? [...clipItems, ...itItems] : clipItems;
   const total = clips.length + its.length;
-  $("previews-count").textContent = clips.length || its.length ? `${items.length}${items.length !== total ? ` of ${total}` : ""}` : "";
+  $("previews-count").textContent = clips.length || its.length ? `${items.length}${items.length !== total ? ` / 共 ${total}` : ""}` : "";
   previewTiles = items.map((item) => {
     const el = document.createElement("button");
     el.type = "button";
     el.className = "preview-tile";
     if (item.kind === "clip") el.dataset.clip = item.clip.name;
     else el.dataset.interaction = item.it.id;
-    el.title = item.kind === "clip" ? `Play ${item.label}` : `Open ${item.label}`;
+    el.title = item.kind === "clip" ? `播放 ${item.label}` : `打开 ${item.label}`;
     const view = document.createElement("span");
     view.className = "preview-view";
     const cv = document.createElement("canvas");

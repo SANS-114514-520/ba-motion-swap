@@ -8,6 +8,7 @@
 <script>try { const t = localStorage.getItem("ba-viewer-theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch {}</script>
 <link rel="stylesheet" href="./style.css">
 <link rel="modulepreload" href="./vendor/three.module.min.js" crossorigin>
+  <link rel="preload" href="./models.json" as="fetch" crossorigin>
 </head>
 <body>
 <div id="app">
@@ -65,7 +66,7 @@
       </fieldset>
       <button id="filter-clear" class="btn subtle small">清除筛选</button>
     </div>
-    <ul id="list" role="listbox" aria-label="学生"></ul>
+    <ul id="list" role="listbox" aria-label="学生"><li class="loading-row">正在加载模型清单…</li></ul>
     <footer class="side-foot">
       <div id="storage">—</div>
       <div class="foot-actions">
@@ -142,7 +143,7 @@
         <h3>动画 <span id="previews-count" class="muted"></span></h3>
         <button id="previews-close" type="button" class="icon-btn" aria-label="关闭动画预览">✕</button>
       </header>
-      <div id="previews-filters" class="previews-filters" role="group" aria-label="Show animations of a kind"></div>
+      <div id="previews-filters" class="previews-filters" role="group" aria-label="按类型筛选动画"></div>
       <div id="previews-list" class="previews-list"></div>
       <p id="previews-note" class="previews-note muted hidden"></p>
     </aside>
@@ -256,7 +257,7 @@
       <div><dt><kbd>R</kbd></dt><dd>重置镜头</dd></div>
       <div><dt><kbd>F</kbd></dt><dd>脸部特写</dd></div>
       <div><dt><kbd>P</kbd></dt><dd>动画预览</dd></div>
-      <div><dt><kbd>D</kbd></dt><dd>Performance overlay (FPS), or tap the time</dd></div>
+      <div><dt><kbd>D</kbd></dt><dd>性能面板（FPS），或点一下时间</dd></div>
       <div><dt><kbd>X</kbd></dt><dd>交换模型与动作学生</dd></div>
       <div><dt><kbd>N</kbd></dt><dd>随机学生（按当前标签页决定换模型还是换动作）</dd></div>
       <div><dt><kbd>M</kbd></dt><dd>切换 模型 / 动作 标签</dd></div>
