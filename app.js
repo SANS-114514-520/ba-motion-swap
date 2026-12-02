@@ -99,7 +99,11 @@ const iconUrl = (m) => (m?.icon != null ? `./icons/${m.icon}.webp` : null);
 const cached = new Set(); // model names fully downloaded
 
 async function refreshCacheState() {
-  const urls = new Set(await cachedUrls());
+  // 先把列表画出来：Cache Storage 在全新 profile 里首次打开可能要好几秒，
+  // 等它会让首屏一直空着（之前线上「点开是空白」就是这个）。
+  renderList();
+  let urls = new Set();
+  try { urls = new Set(await cachedUrls()); } catch {}
   cached.clear();
   for (const m of models) if (urls.has(modelUrl(m))) cached.add(m.name);
   let text = `${cached.size} 个已下载`;

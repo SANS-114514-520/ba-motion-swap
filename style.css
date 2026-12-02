@@ -421,3 +421,7 @@ kbd {
 /* ---------- 侧栏底部按钮组 ---------- */
 .foot-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .foot-actions .btn { padding: 6px 10px; font-size: 12px; }
+
+/* ---------- 侧栏底部：按钮组窄屏换行 ---------- */
+.side-foot { flex-wrap: wrap; row-gap: 6px; }
+.side-foot #storage { flex: 1 1 auto; min-width: 90px; }

@@ -13,14 +13,20 @@ const FORMATS = [
 ];
 const SIZES = [512, 768, 1024, 1440, 1920, 2560, 3840];
 // "model": the image takes the model's own shape, cropped to it (over every exported frame) plus padding
-const ASPECTS = [["viewport", "视口"], ["model", "Model (crop)"], ["1:1", "1:1"], ["4:5", "4:5"], ["9:16", "9:16"], ["16:9", "16:9"]];
+const ASPECTS = [["viewport", "视口"], ["model", "模型（裁切）"], ["1:1", "1:1"], ["4:5", "4:5"], ["9:16", "9:16"], ["16:9", "16:9"]];
 const ASPECT_VALUE = { "1:1": 1, "4:5": 4 / 5, "9:16": 9 / 16, "16:9": 16 / 9 };
-const FPS = [10, 12, 15, 24, 30, 60];
+const FPS = [10, 12, 15, 20, 24, 25, 30, 50, 60];
+// GIF 的帧间隔以 1/100 秒为单位，小于 2cs（20ms）的帧浏览器会当成 100ms 播，
+// 于是 60fps 的 GIF 看起来像十倍慢动作。所以 GIF 最高只给 50fps。
+const GIF_MAX_FPS = 50;
+const SPEEDS = [0.25, 0.5, 0.75, 1, 1.5, 2];
+const fpsChoices = (fmt) => FPS.filter((v) => (fmt?.id === "gif" ? v <= GIF_MAX_FPS : true));
 
 const DEFAULTS = {
   format: "png", sizeStill: 1920, sizeAnim: 1024, aspect: "viewport", transparent: false, shadow: true,
   framing: "fit", padding: 8, crop: "model",
   fps: 24, quality: 80, colors: 256,
+  speed: 1, // 导出速度倍率；"auto" = 跟随播放器当前速度
 };
 
 // ---------- capabilities ----------
@@ -76,6 +82,7 @@ export async function openExport(bridge) {
   if (!lastInfo.ready) return;
   range = { start: 0, end: lastInfo.duration };
   if (unsupportedReason(settings.format, caps)) settings.format = "png";
+  if (settings.format === "gif") settings.fps = Math.min(settings.fps || 24, GIF_MAX_FPS);
   renderForm();
   if (!dialog.open) dialog.showModal();
 }
@@ -112,10 +119,10 @@ function renderForm() {
         <select name="aspect">${ASPECTS.map(([v, l]) => `<option value="${v}" ${v === settings.aspect ? "selected" : ""}>${l}</option>`).join("")}</select>
       </label>
       ${settings.aspect === "model" ? `
-      <label class="field">Crop to
+      <label class="field">裁切范围
         <select name="crop">
-          <option value="model" ${settings.crop !== "view" ? "selected" : ""}>Whole model</option>
-          <option value="view" ${settings.crop === "view" ? "selected" : ""}>What's in view</option>
+          <option value="model" ${settings.crop !== "view" ? "selected" : ""}>整个模型</option>
+          <option value="view" ${settings.crop === "view" ? "selected" : ""}>当前视野</option>
         </select>
       </label>` : `
       <label class="field">取景
@@ -130,7 +137,13 @@ function renderForm() {
       </label>` : ""}
       ${fmt.anim ? `
       <label class="field">帧率
-        <select name="fps">${FPS.map((v) => `<option value="${v}" ${v === settings.fps ? "selected" : ""}>${v} fps</option>`).join("")}</select>
+        <select name="fps">${fpsChoices(fmt).map((v) => `<option value="${v}" ${v === Math.min(settings.fps, fmt.id === "gif" ? GIF_MAX_FPS : 60) ? "selected" : ""}>${v} fps${v === GIF_MAX_FPS && fmt.id === "gif" ? "（上限）" : ""}</option>`).join("")}</select>
+      </label>
+      <label class="field">速度
+        <select name="speed">
+          ${SPEEDS.map((v) => `<option value="${v}" ${String(settings.speed) === String(v) ? "selected" : ""}>${v}×${v === 1 ? "（原速）" : v < 1 ? " 慢放" : " 快放"}</option>`).join("")}
+          <option value="auto" ${settings.speed === "auto" ? "selected" : ""}>跟随播放（${lastInfo.speed}×）</option>
+        </select>
       </label>` : ""}
       ${fmt.id === "gif" ? `
       <label class="field">颜色数
@@ -174,6 +187,8 @@ function readForm() {
   s[fmt.anim ? "sizeAnim" : "sizeStill"] = Number(fd.get("size"));
   s.aspect = fd.get("aspect");
   if (fd.has("fps")) s.fps = Number(fd.get("fps"));
+  if (fd.has("speed")) s.speed = fd.get("speed") === "auto" ? "auto" : Number(fd.get("speed"));
+  if (fmt.id === "gif") s.fps = Math.min(s.fps || 24, GIF_MAX_FPS);
   if (fd.has("colors")) s.colors = Number(fd.get("colors"));
   if (fd.has("quality")) s.quality = Number(fd.get("quality"));
   if (!f.elements.transparent.disabled) s.transparent = f.elements.transparent.checked;
@@ -203,9 +218,13 @@ function outputSize(s, fmt) {
   return { w: Math.max(2, w), h: Math.max(2, h) };
 }
 
-// frame times: one loop of [start, end) at the current playback speed
+// 导出速度：固定倍率优先，选「跟随播放」时用播放器当前速度
+const exportSpeed = (s) =>
+  s.speed === "auto" || !(Number(s.speed) > 0) ? lastInfo.speed : Number(s.speed);
+
+// frame times: one loop of [start, end)，按导出速度换算
 function frameTimes(s) {
-  const { speed } = lastInfo;
+  const speed = exportSpeed(s);
   const span = Math.max(0, range.end - range.start);
   const n = Math.max(1, Math.round((span / speed) * s.fps));
   return Array.from({ length: n }, (_, i) => range.start + (i * speed) / s.fps);
@@ -218,8 +237,10 @@ function updateSummary() {
   let text = `${w} × ${h} px`;
   if (fmt.anim) {
     const n = frameTimes(s).length;
-    text += ` · ${n} frame${n === 1 ? "" : "s"} · ${(n / s.fps).toFixed(2)} s`;
-    if (lastInfo.speed !== 1) text += ` (at ${lastInfo.speed}× speed)`;
+    const speed = exportSpeed(s);
+    text += ` · ${n} 帧 · ${(n / s.fps).toFixed(2)} 秒`;
+    if (speed !== 1) text += speed < 1 ? `（${speed}× 慢放）` : `（${speed}× 快放）`;
+    if (fmt.id === "gif" && s.fps < GIF_MAX_FPS) text += "｜想更顺滑可把帧率调到 50 fps";
     if (range.end <= range.start) text = "结束时间必须晚于开始时间。";
   }
   dialog.querySelector(".export-summary").textContent = text;
@@ -229,7 +250,13 @@ function updateSummary() {
 function bindForm() {
   const f = dialog.querySelector("form");
   f.addEventListener("change", (e) => {
-    if (e.target.name === "format") { settings.format = e.target.value; saveSettings(settings); renderForm(); return; }
+    if (e.target.name === "format") {
+      settings.format = e.target.value;
+      if (settings.format === "gif") settings.fps = Math.min(settings.fps || 24, GIF_MAX_FPS);
+      saveSettings(settings);
+      renderForm();
+      return;
+    }
     if (e.target.name === "framing" || e.target.name === "aspect") { readForm(); renderForm(); return; }
     updateSummary();
   });
