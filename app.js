@@ -1,7 +1,7 @@
 import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
-import { zhClip } from "./labels-zh.js?v=mx67ujk0";
+import { zhClip } from "./labels-zh.js?v=mx68g9ds";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -97,8 +97,8 @@ const mirrorList = (path) => {
     `https://ghproxy.net/${raw}`,
   ];
 };
-const namesZh = await fetch("./names-zh.json?v=mx67ujk0").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
-const furnitureZh = await fetch("./furniture-zh.json?v=mx67ujk0").then((r) => r.json()).catch(() => ({}));
+const namesZh = await fetch("./names-zh.json?v=mx68g9ds").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
+const furnitureZh = await fetch("./furniture-zh.json?v=mx68g9ds").then((r) => r.json()).catch(() => ({}));
 const ZH_BASE = namesZh.bases || {};
 const ZH_VARIANT = namesZh.variants || {};
 const zhBase = (m) => ZH_BASE[m?.base] ?? m?.base ?? "";
@@ -652,7 +652,15 @@ async function download(m, onProgress, signal) {
       ? [localUrl(m.file), bundled, cdnModel]
       : [cdnModel, localUrl(m.file), bundled]
     : [localUrl(m.file), bundled];
-  for (const target of targets0) {
+  // 内置模型在非本地主机上：CDN 与同源两条线路一起多连接下载，谁快用谁，总带宽叠加。
+  if (!onLocalHost && SELF_BUNDLED.includes(m.file)) {
+    try {
+      blob = await parallelFetch({ urls: [cdnModel, bundled], total: m.size, onProgress, signal });
+    } catch (e) {
+      if (signal?.aborted) throw e;
+    }
+  }
+  for (const target of blob ? [] : targets0) {
     try {
       blob = await attempt(target);
       break;
