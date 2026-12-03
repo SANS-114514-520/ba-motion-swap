@@ -4,6 +4,13 @@
 const GIFENC = "https://cdn.jsdelivr.net/npm/gifenc@1.0.3/+esm";
 const STORE_KEY = "ba-viewer-export";
 
+// 手机 / 平板上导出走保守上限：屏幕小、内存紧，3840px 的 APNG 只会把标签页拖死。
+const IS_MOBILE = matchMedia("(pointer: coarse)").matches || innerWidth <= 720;
+const MOBILE_SIZE_CAP = 1920;   // 长边上限
+const MOBILE_FRAME_CAP = 360;   // 单次导出的帧数上限
+// 每帧之间给浏览器一次机会重绘进度条；渲染本身够慢时不额外等一帧
+const MIN_YIELD_MS = 50;
+
 const FORMATS = [
   { id: "png", label: "PNG", sub: "图片", anim: false, ext: "png" },
   { id: "apng", label: "APNG", sub: "动态", anim: true, ext: "png" },
@@ -208,7 +215,8 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
 const cropOptions = (s, fmt) => ({ times: fmt.anim ? frameTimes(s) : [lastInfo.time], padding: s.padding / 100, shadow: s.shadow, crop: s.crop === "view" ? "view" : "model" });
 function outputSize(s, fmt) {
-  const long = fmt.anim ? s.sizeAnim : s.sizeStill;
+  const long0 = fmt.anim ? s.sizeAnim : s.sizeStill;
+  const long = IS_MOBILE ? Math.min(long0, MOBILE_SIZE_CAP) : long0;
   const aspect = s.aspect === "viewport" ? lastInfo.viewportAspect
     : s.aspect === "model" ? renderer.cropAspect(cropOptions(s, fmt))
     : ASPECT_VALUE[s.aspect];
@@ -226,7 +234,8 @@ const exportSpeed = (s) =>
 function frameTimes(s) {
   const speed = exportSpeed(s);
   const span = Math.max(0, range.end - range.start);
-  const n = Math.max(1, Math.round((span / speed) * s.fps));
+  let n = Math.max(1, Math.round((span / speed) * s.fps));
+  if (IS_MOBILE) n = Math.min(n, MOBILE_FRAME_CAP);
   return Array.from({ length: n }, (_, i) => range.start + (i * speed) / s.fps);
 }
 
@@ -241,6 +250,7 @@ function updateSummary() {
     text += ` · ${n} 帧 · ${(n / s.fps).toFixed(2)} 秒`;
     if (speed !== 1) text += speed < 1 ? `（${speed}× 慢放）` : `（${speed}× 快放）`;
     if (fmt.id === "gif" && s.fps < GIF_MAX_FPS) text += "｜想更顺滑可把帧率调到 50 fps";
+    if (IS_MOBILE) text += "｜手机端已自动限制尺寸和帧数";
     if (range.end <= range.start) text = "结束时间必须晚于开始时间。";
   }
   dialog.querySelector(".export-summary").textContent = text;
@@ -378,11 +388,17 @@ function rgbaToBlob(px, w, h, type, quality) {
 
 // render every frame, reporting progress; calls onFrame(rgba, index)
 async function renderFrames(times, signal, onFrame, from = 0, share = 1, label = "渲染帧") {
+  let lastYield = 0;
   for (let i = 0; i < times.length; i++) {
     aborted(signal);
     await onFrame(renderer.frame(times[i]), i);
     setProgress(from + (share * (i + 1)) / times.length, `${label} ${i + 1} / ${times.length}`);
-    await nextFrame();
+    // 渲染 + 编码已经超过 10ms 就不必再等一帧，否则每帧都要多花 16ms
+    const now = performance.now();
+    if (now - lastYield >= MIN_YIELD_MS) {
+      await nextFrame();
+      lastYield = performance.now();
+    }
   }
 }
 
@@ -433,20 +449,102 @@ async function encodeAPNG({ times, w, h, s, signal }) {
   const parts = [new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])];
   parts.push(pngChunk("IHDR", concat([u32be(w), u32be(h), new Uint8Array([8, 6, 0, 0, 0])])));
   parts.push(pngChunk("acTL", concat([u32be(times.length), u32be(0)])));
-  let seq = 0;
+  // deflate 交给浏览器的压缩线程；默认最多同时压 3 帧，渲染和压缩就能重叠起来
+  const LIMIT = Math.max(1, Math.min(4, Number(globalThis.__apngInflight) || 3));
+  const inflight = new Set();
+  const compressed = new Array(times.length);
+  const start = (px) => {
+    const job = deflate(filterSub(px, w, h)).finally(() => inflight.delete(job));
+    inflight.add(job);
+    return job;
+  };
   await renderFrames(times, signal, async (px, i) => {
+    compressed[i] = start(px);
+    while (inflight.size >= LIMIT) await Promise.race(inflight);
+  });
+  const data = await Promise.all(compressed);
+  let seq = 0;
+  for (let i = 0; i < data.length; i++) {
     parts.push(pngChunk("fcTL", concat([
       u32be(seq++), u32be(w), u32be(h), u32be(0), u32be(0),
       u16be(1), u16be(s.fps), new Uint8Array([0, 0]), // delay 1/fps s; dispose none; blend source
     ])));
-    const data = await deflate(filterSub(px, w, h));
-    parts.push(i === 0 ? pngChunk("IDAT", data) : pngChunk("fdAT", concat([u32be(seq++), data])));
-  });
+    parts.push(i === 0 ? pngChunk("IDAT", data[i]) : pngChunk("fdAT", concat([u32be(seq++), data[i]])));
+  }
   parts.push(pngChunk("IEND", new Uint8Array(0)));
   return new Blob(parts, { type: "image/png" });
 }
 
 // ---------- GIF (gifenc) ----------
+// LZW 很吃 CPU：放进 worker 里跑，主线程只负责渲染、读回和调色板映射，
+// 手机上就不会出现「渲染完一帧、页面卡一下、再渲染下一帧」的节奏。
+function openGifEncoder(w, h, { transparent, transparentIndex, palette }) {
+  if (typeof Worker === "undefined") return null;
+  let worker;
+  try {
+    worker = new Worker(new URL("./gif-worker.js", import.meta.url), { type: "module" });
+  } catch {
+    return null;
+  }
+  let seq = 0;
+  const pending = new Map();
+  const fail = (err) => {
+    for (const p of pending.values()) p.reject(err);
+    pending.clear();
+  };
+  const ready = new Promise((resolve, reject) => {
+    worker.onmessage = (event) => {
+      const m = event.data;
+      if (m.type === "ready") return resolve();
+      if (m.type === "done") {
+        const p = pending.get(m.frameIndex);
+        pending.delete(m.frameIndex);
+        p?.resolve();
+        return;
+      }
+      if (m.type === "blob") {
+        const p = pending.get("blob");
+        pending.delete("blob");
+        p?.resolve(m.buffer);
+        return;
+      }
+      if (m.type === "error") {
+        const err = new Error(m.message || "GIF 编码失败");
+        fail(err);
+        reject(err);
+      }
+    };
+    worker.onerror = (event) => {
+      const err = new Error(event.message || "GIF 编码线程出错");
+      fail(err);
+      reject(err);
+    };
+  });
+  worker.postMessage({
+    type: "init", width: w, height: h, transparent, transparentIndex,
+    palette: Array.from(palette, (c) => [c[0], c[1], c[2], c[3]]),
+  });
+  return {
+    ready,
+    frame(index, delay) {
+      const id = seq++;
+      const copy = index.slice();
+      const done = new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
+      worker.postMessage({ type: "frame", index: copy.buffer, frameIndex: id, delay }, [copy.buffer]);
+      return done;
+    },
+    finish() {
+      const done = new Promise((resolve, reject) => pending.set("blob", { resolve, reject }));
+      worker.postMessage({ type: "finish" });
+      return done.then((buf) => {
+        worker.terminate();
+        return new Blob([buf], { type: "image/gif" });
+      });
+    },
+    cancel() { try { worker.terminate(); } catch {} },
+  };
+}
+
 async function encodeGIF({ times, w, h, s, transparent, signal }) {
   setProgress(0, "正在加载 GIF 编码器…");
   const { GIFEncoder, quantize } = await import(GIFENC);
@@ -465,9 +563,31 @@ async function encodeGIF({ times, w, h, s, transparent, signal }) {
   }, 0, 0.15, "Building palette");
   const palette = quantize(new Uint8Array(samples), s.colors, { format, oneBitAlpha: transparent, clearAlpha: transparent });
   const transparentIndex = transparent ? Math.max(0, palette.findIndex((c) => c[3] === 0)) : 0;
-  const gif = GIFEncoder();
   const unit = 100 / s.fps; // in 1/100 s
   const mapFrame = paletteMapper(palette, w * h, transparent, transparentIndex);
+  // 优先用 worker（导入失败或环境不支持时退回主线程）
+  let enc = null;
+  try {
+    enc = openGifEncoder(w, h, { transparent, transparentIndex, palette });
+    if (enc) await enc.ready;
+  } catch {
+    enc?.cancel?.();
+    enc = null;
+  }
+  globalThis.__gifWorkerUsed = !!enc;
+  if (enc) {
+    try {
+      await renderFrames(times, signal, async (px, i) => {
+        const delay = (Math.round((i + 1) * unit) - Math.round(i * unit)) * 10; // spread rounding, in ms
+        await enc.frame(mapFrame(px), delay);
+      }, 0.15, 0.85);
+      return await enc.finish();
+    } catch (e) {
+      enc.cancel?.();
+      throw e;
+    }
+  }
+  const gif = GIFEncoder();
   await renderFrames(times, signal, (px, i) => {
     const index = mapFrame(px);
     const delay = (Math.round((i + 1) * unit) - Math.round(i * unit)) * 10; // spread rounding, in ms

@@ -1,7 +1,7 @@
-import * as THREE from "./vendor/three.module.min.js";
+﻿import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
-import { zhClip } from "./labels-zh.js?v=mx6cqif9";
+import { zhClip } from "./labels-zh.js?v=mx7rhw7p";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -99,8 +99,17 @@ const mirrorList = (path) => {
     `https://ghproxy.net/${raw}`,
   ];
 };
-const namesZh = await fetch("./names-zh.json?v=mx6cqif9").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
-const furnitureZh = await fetch("./furniture-zh.json?v=mx6cqif9").then((r) => r.json()).catch(() => ({}));
+const namesZh = await fetch("./names-zh.json?v=mx7rhw7p").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
+const furnitureZh = await fetch("./furniture-zh.json?v=mx7rhw7p").then((r) => r.json()).catch(() => ({}));
+// 学院表：{ base 名: millennium|trinity|... }，由 tools/build-schools-zh.mjs 用 bwiki + SchaleDB 合并生成
+const schoolsZh = await fetch("./schools-zh.json?v=mx7rhw7p").then((r) => r.json()).catch(() => ({}));
+const SCHOOLS = [
+  ["millennium", "千年"], ["trinity", "圣三一"], ["gehenna", "格黑娜"], ["abydos", "阿拜多斯"],
+  ["hyakkiyako", "百鬼夜行"], ["shanhaijing", "山海经"], ["redwinter", "红冬"], ["valkyrie", "瓦尔基里"],
+  ["srt", "SRT"], ["arius", "阿里乌斯"], ["collab", "联动"], ["other", "其他"],
+];
+const SCHOOL_ZH = Object.fromEntries(SCHOOLS);
+const schoolOf = (m) => schoolsZh[m?.base || m?.name] ?? "other";
 const ZH_BASE = namesZh.bases || {};
 const ZH_VARIANT = namesZh.variants || {};
 const zhBase = (m) => ZH_BASE[m?.base] ?? m?.base ?? "";
@@ -169,6 +178,7 @@ function filterState() {
   const s = Object.fromEntries(FILTER_BOXES.map((id) => [id, $(id).checked]));
   s.type = document.querySelector('input[name="f-type"]:checked')?.value ?? "all";
   s.sharedSize = Number($("f-shared-size").value) || 2;
+  s.schools = [...document.querySelectorAll('input[name="f-school"]:checked')].map((el) => el.value);
   return s;
 }
 function passesFilters(m, f) {
@@ -180,17 +190,49 @@ function passesFilters(m, f) {
   if (f["f-extras"] && !m.extras?.length) return false;
   if (f.type === "student" && isNpc(m)) return false;
   if (f.type === "npc" && !isNpc(m)) return false;
+  if (f.schools.length && !f.schools.includes(schoolOf(m))) return false;
   return true;
 }
 function syncFilterUi() {
   const f = filterState();
-  const n = FILTER_BOXES.filter((id) => f[id]).length + (f.type !== "all" ? 1 : 0);
+  const n = FILTER_BOXES.filter((id) => f[id]).length + (f.type !== "all" ? 1 : 0) + (f.schools.length ? 1 : 0);
   $("filter-count").textContent = String(n);
   $("filter-count").hidden = !n;
   $("filter-btn").classList.toggle("active", n > 0);
   $("filter-clear").disabled = !n;
   try { localStorage.setItem(FILTER_KEY, JSON.stringify(f)); } catch {}
 }
+// 学院勾选项：按 SCHOOLS 的顺序生成，只保留真有学生的学院，并在名字后面标出数量
+function buildSchoolBoxes() {
+  const counts = {};
+  for (const m of models) {
+    if (m.mergedInto) continue;
+    const k = schoolOf(m);
+    counts[k] = (counts[k] || 0) + 1;
+  }
+  const box = $("f-schools");
+  box.replaceChildren();
+  for (const [key, zh] of SCHOOLS) {
+    const n = counts[key] || 0;
+    if (!n) continue;
+    const label = document.createElement("label");
+    label.className = "check small";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.name = "f-school";
+    input.value = key;
+    const span = document.createElement("span");
+    span.className = "nowrap";
+    span.textContent = `${zh} `;
+    const num = document.createElement("span");
+    num.className = "n";
+    num.textContent = String(n);
+    span.append(num);
+    label.append(input, span);
+    box.append(label);
+  }
+}
+buildSchoolBoxes();
 try {
   const saved = JSON.parse(localStorage.getItem(FILTER_KEY) || "null");
   if (saved) {
@@ -198,13 +240,17 @@ try {
     const r = document.querySelector(`input[name="f-type"][value="${saved.type}"]`);
     if (r) r.checked = true;
     if ([2, 3, 4].includes(saved.sharedSize)) $("f-shared-size").value = String(saved.sharedSize);
+    for (const key of saved.schools || []) {
+      const el = document.querySelector(`input[name="f-school"][value="${key}"]`);
+      if (el) el.checked = true;
+    }
   }
 } catch {}
 
 function renderList() {
   const q = $("search").value.trim().toLowerCase();
   const filters = filterState();
-  const filtered = FILTER_BOXES.some((id) => filters[id]) || filters.type !== "all";
+  const filtered = FILTER_BOXES.some((id) => filters[id]) || filters.type !== "all" || filters.schools.length > 0;
   const list = $("list");
   list.replaceChildren();
   const part = cafe?.others[partIndex()];
@@ -231,6 +277,10 @@ function renderList() {
       const h = document.createElement("div");
       h.className = "base";
       h.textContent = zhBase(m);
+      const tag = document.createElement("span");
+      tag.className = "base-school";
+      tag.textContent = SCHOOL_ZH[schoolOf(m)] ?? "";
+      h.append(tag);
       group.append(h);
       list.append(group);
     }
@@ -307,6 +357,7 @@ $("list").addEventListener("click", (e) => {
 });
 $("search").addEventListener("input", renderList);
 for (const id of [...FILTER_BOXES, "f-type-all", "f-type-student", "f-type-npc"]) $(id).addEventListener("change", () => { syncFilterUi(); renderList(); });
+$("f-schools").addEventListener("change", () => { syncFilterUi(); renderList(); });
 // picking a size turns the shared filter on
 $("f-shared-size").addEventListener("change", () => { $("f-shared").checked = true; syncFilterUi(); renderList(); });
 $("filter-btn").addEventListener("click", () => {
@@ -316,6 +367,7 @@ $("filter-btn").addEventListener("click", () => {
 });
 $("filter-clear").addEventListener("click", () => {
   for (const id of FILTER_BOXES) $(id).checked = false;
+  for (const el of document.querySelectorAll('input[name="f-school"]')) el.checked = false;
   $("f-type-all").checked = true;
   $("f-shared-size").value = "2";
   syncFilterUi();
@@ -480,16 +532,34 @@ resize();
 
 // ---------- downloading ----------
 let abortCtl = null;
-const PAR_CHUNK = 64 * 1024;
-const PAR_WORKERS = 16;
-// 每条候选线路最多同时用几条连接：单站连接太多反而容易被掐，两个站加起来 ≈ 16 条。
-const HOST_CONN = 8;
+// 分片与并发：小文件用 64KB 少开线程，大文件用 256KB + 更多线程把带宽吃满。
+const PAR_CHUNK_MIN = 64 * 1024;
+const PAR_CHUNK_MID = 128 * 1024;
+const PAR_CHUNK_MAX = 192 * 1024;
+const PAR_WORKERS_MAX = 16;
+// 每条候选线路最多同时用几条连接：单站连接太多反而容易被掐，两个站加起来 ≈ 20 条。
+const HOST_CONN = 10;
+// 上次跑得快的站点记在本地，下次先试它们，省掉一轮探测
+const PROBE_KEY = "ba-fast-hosts";
+const probeCache = new Map(); // url -> { ms } | null（本次会话内复用探测结果）
+function fastHosts() {
+  try { return JSON.parse(localStorage.getItem(PROBE_KEY) || "[]"); } catch { return []; }
+}
+function noteFastHost(url) {
+  try {
+    const host = new URL(url).host;
+    const list = fastHosts().filter((h) => h !== host);
+    list.unshift(host);
+    localStorage.setItem(PROBE_KEY, JSON.stringify(list.slice(0, 8)));
+  } catch {}
+}
 
 async function probeRange(url, signal) {
+  if (probeCache.has(url)) return probeCache.get(url);
   const ctl = new AbortController();
   const onAbort = () => ctl.abort();
   signal?.addEventListener("abort", onAbort, { once: true });
-  const timer = setTimeout(() => ctl.abort(), 8000);
+  const timer = setTimeout(() => ctl.abort(), 5000);
   const t0 = performance.now();
   try {
     // 跨域时 content-range / accept-ranges 读不到（不在 CORS 暴露头里），
@@ -498,9 +568,11 @@ async function probeRange(url, signal) {
     const ms = performance.now() - t0;
     const ranged = res.status === 206;
     try { res.body?.cancel?.(); } catch {}
-    return ranged ? { url, ms } : null;
+    const out = ranged ? { url, ms } : null;
+    probeCache.set(url, out);
+    return out;
   } catch {
-    return null;
+    return null; // 探测失败不写缓存：可能只是一次抖动，下次还得再试
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", onAbort);
@@ -511,11 +583,23 @@ async function parallelFetch({ urls, total, onProgress, signal }) {
   if (!total || total < 512 * 1024) return null;
   const probes = (await Promise.all(urls.map((u) => probeRange(u, signal)))).filter(Boolean);
   if (!probes.length) return null;
-  // 按探测耗时排，最快的两个站点一起用（单站限速，双站能把总带宽叠起来）。
-  probes.sort((a, b) => a.ms - b.ms);
+  // 上次跑得快的站点优先；其余按这次探测耗时排。最快的两个站点一起用（单站限速，双站能把带宽叠起来）。
+  const warm = fastHosts();
+  const rank = (p) => {
+    const i = warm.indexOf(new URL(p.url).host);
+    return i < 0 ? 99 : i;
+  };
+  probes.sort((a, b) => rank(a) - rank(b) || a.ms - b.ms);
   const fast = probes.slice(0, 2);
   const hostOf = (i) => fast[i % fast.length] ?? fast[0];
   const mirrors = probes.map((p) => p.url);
+  for (const p of fast) noteFastHost(p.url);
+
+  // 大文件分片更大、线程更多；总连接数仍受 HOST_CONN 限制（每站各一半）。
+  const PAR_CHUNK = total > 8 * 1024 * 1024 ? PAR_CHUNK_MAX : total > 2 * 1024 * 1024 ? PAR_CHUNK_MID : PAR_CHUNK_MIN;
+  const perHost = Math.max(4, Math.floor(HOST_CONN / Math.max(1, fast.length)));
+  const PAR_WORKERS = Math.min(PAR_WORKERS_MAX, fast.length * perHost, Math.max(6, Math.ceil(total / (256 * 1024))));
+
 
   const buf = new Uint8Array(total);
   const count = Math.ceil(total / PAR_CHUNK);
@@ -2751,7 +2835,9 @@ const exportRenderer = {
     };
     playing = false;
     syncPlayButton();
-    const rt = new THREE.WebGLRenderTarget(width, height, { samples: 4 });
+    // 手机上不开 MSAA：4× 采样在移动 GPU 上会直接把导出速度砍半
+    const mobileExport = matchMedia("(pointer: coarse)").matches || innerWidth <= 720;
+    const rt = new THREE.WebGLRenderTarget(width, height, { samples: mobileExport ? 0 : 4 });
     rt.texture.colorSpace = THREE.SRGBColorSpace;
     const cam = camera.clone();
     cam.clearViewOffset();
@@ -2782,10 +2868,15 @@ const exportRenderer = {
     outlineUniforms.uWidth.value = saved.uWidth * lineScale;
     if (transparent) { scene.background = null; renderer.setClearColor(0x000000, 0); }
     ground.visible = sun.castShadow = shadow;
-    this.state = { saved, rt, cam, width, height, transparent, buf: new Uint8Array(width * height * 4) };
+    this.state = {
+      saved, rt, cam, width, height, transparent,
+      buf: new Uint8Array(width * height * 4),
+      // 逐帧复用的输出缓冲：编码器都是同步读走这一帧的数据，不需要每帧再分配一块
+      out: new Uint8ClampedArray(width * height * 4),
+    };
   },
   frame(t) {
-    const { rt, cam, width: w, height: h, transparent, buf } = this.state;
+    const { rt, cam, width: w, height: h, transparent, buf, out } = this.state;
     if (action) { action.paused = false; action.enabled = true; action.time = t; }
     step(0);
     renderer.setRenderTarget(rt);
@@ -2793,7 +2884,6 @@ const exportRenderer = {
     withSelectedMouth(() => renderer.render(scene, cam));
     renderer.readRenderTargetPixels(rt, 0, 0, w, h, buf);
     renderer.setRenderTarget(null);
-    const out = new Uint8ClampedArray(w * h * 4);
     const row = w * 4;
     for (let y = 0; y < h; y++) out.set(buf.subarray((h - 1 - y) * row, (h - y) * row), y * row);
     if (transparent) {
