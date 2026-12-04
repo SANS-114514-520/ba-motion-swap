@@ -1,7 +1,7 @@
-﻿import * as THREE from "./vendor/three.module.min.js";
+import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
-import { zhClip } from "./labels-zh.js?v=mx7rhw7p";
+import { zhClip } from "./labels-zh.js?v=mx95hgay";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -99,14 +99,15 @@ const mirrorList = (path) => {
     `https://ghproxy.net/${raw}`,
   ];
 };
-const namesZh = await fetch("./names-zh.json?v=mx7rhw7p").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
-const furnitureZh = await fetch("./furniture-zh.json?v=mx7rhw7p").then((r) => r.json()).catch(() => ({}));
-// 学院表：{ base 名: millennium|trinity|... }，由 tools/build-schools-zh.mjs 用 bwiki + SchaleDB 合并生成
-const schoolsZh = await fetch("./schools-zh.json?v=mx7rhw7p").then((r) => r.json()).catch(() => ({}));
+const namesZh = await fetch("./names-zh.json?v=mx95hgay").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
+const furnitureZh = await fetch("./furniture-zh.json?v=mx95hgay").then((r) => r.json()).catch(() => ({}));
+// 学院表：{ base 名: millennium|trinity|... }，由 tools/build-schools-zh.mjs 用古书馆 kivo.wiki 的学生数据生成
+const schoolsZh = await fetch("./schools-zh.json?v=mx95hgay").then((r) => r.json()).catch(() => ({}));
 const SCHOOLS = [
   ["millennium", "千年"], ["trinity", "圣三一"], ["gehenna", "格黑娜"], ["abydos", "阿拜多斯"],
   ["hyakkiyako", "百鬼夜行"], ["shanhaijing", "山海经"], ["redwinter", "红冬"], ["valkyrie", "瓦尔基里"],
-  ["srt", "SRT"], ["arius", "阿里乌斯"], ["collab", "联动"], ["other", "其他"],
+  ["srt", "SRT"], ["arius", "阿里乌斯"], ["hunting", "狂猎"], ["highlander", "海兰德"], ["odyssey", "奥德赛"],
+  ["collab", "联动"], ["other", "其他"],
 ];
 const SCHOOL_ZH = Object.fromEntries(SCHOOLS);
 const schoolOf = (m) => schoolsZh[m?.base || m?.name] ?? "other";

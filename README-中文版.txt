@@ -1,13 +1,15 @@
 蔚蓝档案动作互换（中文版）
 ==========================
 
-在线地址（国内可用，主入口）
-  https://sans-114514-520.github.io/
-  短链：http://spoo.me/ba-archive
+在线地址（国内可直连，主入口）
+  https://ba-motion-swap.pages.dev/
+  短链：http://spoo.me/bams
 
 备用线路
+  https://sans-114514-520.github.io/                  （GitHub Pages，同样可直连）
+  短链：http://spoo.me/ba-archive
   https://sans-114514-520.github.io/ba-motion-swap/   （同一站点的旧路径）
-  https://ba-motion-swap.zliu07807.workers.dev/        （海外线路，国内多数网络被污染打不开）
+  https://ba-motion-swap.zliu07807.workers.dev/        （海外线路，国内域名被污染，打不开）
 
 这是什么
   上游 kotonbu/ba-motion-swap 的中文镜像：换模型、换动作、调画面参数、导出图片和动图。
@@ -32,7 +34,7 @@
 手机打不开或白屏
   - 微信、QQ 内置浏览器内核偏旧：点右上角「⋯」→「在浏览器中打开」。
   - 如果一直白屏，页面底部会弹提示卡，按它说的换成 Chrome / Edge / Safari。
-  - 国内网络打不开 workers.dev 一般是域名被污染，不是网站坏了，请走上面的 GitHub Pages 地址。
+  - 国内网络打不开 workers.dev 是域名被污染，不是网站坏了，换上面的 pages.dev 或 GitHub Pages 地址即可。
 
 数据来源
   模型来自 kotonbu/BlueArchiveModels，版权与使用条款以上游仓库为准；
