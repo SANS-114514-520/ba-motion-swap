@@ -1,7 +1,7 @@
 import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
-import { zhClip } from "./labels-zh.js?v=mx97gqpr";
+import { zhClip } from "./labels-zh.js?v=mxaq8e2d";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -99,10 +99,17 @@ const mirrorList = (path) => {
     `https://ghproxy.net/${raw}`,
   ];
 };
-const namesZh = await fetch("./names-zh.json?v=mx97gqpr").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
-const furnitureZh = await fetch("./furniture-zh.json?v=mx97gqpr").then((r) => r.json()).catch(() => ({}));
+const namesZh = await fetch("./names-zh.json?v=mxaq8e2d").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
+const furnitureZh = await fetch("./furniture-zh.json?v=mxaq8e2d").then((r) => r.json()).catch(() => ({}));
 // 学院表：{ base 名: millennium|trinity|... }，由 tools/build-schools-zh.mjs 用古书馆 kivo.wiki 的学生数据生成
-const schoolsZh = await fetch("./schools-zh.json?v=mx97gqpr").then((r) => r.json()).catch(() => ({}));
+const schoolsZh = await fetch("./schools-zh.json?v=mxaq8e2d").then((r) => r.json()).catch(() => ({}));
+// 站点自托管清单：本部署的 models/ 目录里实际带了哪些文件（由 tools/pack-models.mjs 生成）。
+// 只有出现在这个清单里的模型才会先尝试同源下载，避免每个模型都吃一次 404。
+const hostedModels = new Set(
+  await fetch("./models-hosted.json?v=mxaq8e2d")
+    .then((r) => (r.ok ? r.json() : []))
+    .catch(() => []),
+);
 const SCHOOLS = [
   ["millennium", "千年"], ["trinity", "圣三一"], ["gehenna", "格黑娜"], ["abydos", "阿拜多斯"],
   ["hyakkiyako", "百鬼夜行"], ["shanhaijing", "山海经"], ["redwinter", "红冬"], ["valkyrie", "瓦尔基里"],
@@ -692,7 +699,7 @@ async function download(m, onProgress, signal) {
 
   // 把整条响应读完；4 秒才拿到不到 120KB 就判定这条线路太慢，换下一个镜像
   // （最后一个候选加 patient：再慢也读完，免得全都不达标时报错）
-  const readAll = async (res, patient) => {
+  const readAll = async (res, patient, floor = 120 * 1024) => {
     const total = Number(res.headers.get("content-length")) || m.size;
     const reader = res.body.getReader();
     const chunks = [];
@@ -705,7 +712,7 @@ async function download(m, onProgress, signal) {
       got += value.length;
       onProgress?.(got, total);
       const secs = (performance.now() - started) / 1000;
-      if (!patient && secs > 4 && got < 120 * 1024 && total > 400 * 1024) {
+      if (!patient && secs > 4 && got < floor && total > floor * 3) {
         try { await reader.cancel(); } catch {}
         const slow = new Error("线路太慢，换镜像");
         slow.slow = true;
@@ -734,14 +741,14 @@ async function download(m, onProgress, signal) {
     if (m.size && b.size !== m.size) return false;
     return true;
   };
-  const attempt = async (target, patient = false) => {
+  const attempt = async (target, patient = false, floor = 120 * 1024) => {
     let lastErr = null;
     for (let i = 0; i < 2; i++) {
       if (signal?.aborted || stalled) throw new DOMException("已取消", "AbortError");
       try {
         const res = await fetchFirstByte(target);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const b = await readAll(res, patient);
+        const b = await readAll(res, patient, floor);
         if (!looksWhole(b)) throw new Error(`内容不完整（${b.size} 字节）`);
         return b;
       } catch (e) {
@@ -766,8 +773,17 @@ async function download(m, onProgress, signal) {
       ? [localUrl(m.file), bundled, cdnModel]
       : [cdnModel, localUrl(m.file), bundled]
     : [localUrl(m.file), bundled];
+  // 站点自托管：models-hosted.json 里有的，先直接同源单流拿（不经过任何镜像，国内最稳）。
+  // 门槛比镜像高：4 秒拿不到 320KB（≈80KB/s）就放弃，别让半死的同源把整次下载拖住。
+  if (!onLocalHost && hostedModels.has(m.file)) {
+    try {
+      blob = await attempt(bundled, false, 320 * 1024);
+    } catch (e) {
+      if (signal?.aborted) throw e;
+    }
+  }
   // 内置模型在非本地主机上：CDN 与同源两条线路一起多连接下载，谁快用谁，总带宽叠加。
-  if (!onLocalHost && SELF_BUNDLED.includes(m.file)) {
+  if (!blob && !onLocalHost && SELF_BUNDLED.includes(m.file)) {
     try {
       blob = await parallelFetch({ urls: [cdnModel, bundled], total: m.size, onProgress, signal });
     } catch (e) {
