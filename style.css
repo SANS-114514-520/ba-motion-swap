@@ -110,7 +110,7 @@ h1 { font-size: 16px; margin: 0; }
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: 4px; text-align: center; padding: 16px; pointer-events: none;
 }
-#loading, #error { background: var(--overlay); }
+#empty, #loading, #error { background: var(--overlay); }
 #error { color: #d92d20; pointer-events: auto; }
 .bar { width: min(320px, 80%); height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
 #bar-fill { height: 100%; width: 0; background: var(--accent); transition: width .15s; }
