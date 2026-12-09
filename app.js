@@ -1,7 +1,7 @@
 import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
-import { zhClip } from "./labels-zh.js?v=mxbudpol";
+import { zhClip } from "./labels-zh.js?v=mxg6c2ld";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -99,14 +99,14 @@ const mirrorList = (path) => {
     `https://ghproxy.net/${raw}`,
   ];
 };
-const namesZh = await fetch("./names-zh.json?v=mxbudpol").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
-const furnitureZh = await fetch("./furniture-zh.json?v=mxbudpol").then((r) => r.json()).catch(() => ({}));
+const namesZh = await fetch("./names-zh.json?v=mxg6c2ld").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
+const furnitureZh = await fetch("./furniture-zh.json?v=mxg6c2ld").then((r) => r.json()).catch(() => ({}));
 // 学院表：{ base 名: millennium|trinity|... }，由 tools/build-schools-zh.mjs 用古书馆 kivo.wiki 的学生数据生成
-const schoolsZh = await fetch("./schools-zh.json?v=mxbudpol").then((r) => r.json()).catch(() => ({}));
+const schoolsZh = await fetch("./schools-zh.json?v=mxg6c2ld").then((r) => r.json()).catch(() => ({}));
 // 站点自托管清单：本部署的 models/ 目录里实际带了哪些文件（由 tools/pack-models.mjs 生成）。
 // 只有出现在这个清单里的模型才会先尝试同源下载，避免每个模型都吃一次 404。
 const hostedModels = new Set(
-  await fetch("./models-hosted.json?v=mxbudpol")
+  await fetch("./models-hosted.json?v=mxg6c2ld")
     .then((r) => (r.ok ? r.json() : []))
     .catch(() => []),
 );
@@ -407,11 +407,55 @@ $("reset-motion").addEventListener("click", () => load(current, null));
 
 // ---------- three.js scene ----------
 const canvas = $("canvas");
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+// ---------- 设备档位 ----------
+// 老手机（iQOO 10 这一代、4GB 内存的中端机）一打开就崩，基本是显存 / 内存被 MSAA、
+// preserveDrawingBuffer、2048 阴影贴图和 4K 贴图一起压爆。这里按「触屏 or 小屏」和
+// deviceMemory / CPU 核数分两档，自动降配；桌面完全不受影响。
+// 触屏笔记本也有 pointer:coarse，但它带鼠标（hover:hover），不该按手机降配
+const coarse = matchMedia("(pointer: coarse)").matches;
+const canHover = matchMedia("(hover: hover)").matches;
+const touchOnly = (coarse && !canHover) || (navigator.maxTouchPoints || 0) > 0 && !canHover;
+const smallScreen = Math.min(innerWidth, innerHeight) <= 820;
+const memGB = Number(navigator.deviceMemory) || 0;
+const cores = Number(navigator.hardwareConcurrency) || 8;
+const forcedLite = (() => { try { return localStorage.getItem("ba-lite") === "1"; } catch { return false; } })();
+const MOBILE = touchOnly || smallScreen;
+const LOW_POWER = MOBILE && (forcedLite || (memGB > 0 && memGB <= 4) || cores <= 6);
+const DPR_CAP = LOW_POWER ? 1 : MOBILE ? 1.5 : 2;
+const TEXTURE_CAP = LOW_POWER ? 1024 : MOBILE ? 2048 : 4096;
+const SHADOW_SIZE = LOW_POWER ? 1024 : MOBILE ? 1536 : 2048;
+// 方便在真机 / 远程调试里确认自己落在哪一档
+try { window.__tier = { MOBILE, LOW_POWER, forcedLite, DPR_CAP, TEXTURE_CAP, SHADOW_SIZE, memGB, cores }; } catch {}
+const renderer = new THREE.WebGLRenderer({
+  canvas,
+  antialias: !MOBILE,
+  preserveDrawingBuffer: !MOBILE,
+  powerPreference: MOBILE ? "default" : "high-performance",
+});
+renderer.setPixelRatio(Math.min(devicePixelRatio || 1, DPR_CAP));
+if (MOBILE) renderer.debug.checkShaderErrors = false;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = LOW_POWER ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+
+// 手机内存紧张时系统会直接回收 WebGL 上下文（页面不报错，模型就没了/整页白）。
+// 拦下默认行为、给出可操作的提示，至少让用户知道发生了什么。
+const glWarn = $("gl-warn");
+let glLostCount = 0;
+canvas.addEventListener("webglcontextlost", (e) => {
+  e.preventDefault();
+  glLostCount++;
+  if (glWarn) glWarn.hidden = false;
+});
+canvas.addEventListener("webglcontextrestored", () => {
+  if (glWarn) glWarn.hidden = true;
+});
+$("gl-reload")?.addEventListener("click", () => location.reload());
+if (MOBILE && !forcedLite && $("gl-lite")) $("gl-lite").hidden = false;
+$("gl-lite")?.addEventListener("click", () => {
+  try { localStorage.setItem("ba-lite", "1"); } catch {}
+  location.reload();
+});
 
 const scene = new THREE.Scene();
 const BG_KEY = "ba-viewer-bg";
@@ -453,7 +497,7 @@ scene.add(new THREE.HemisphereLight(0xffffff, 0x9aa6b8, 1.6));
 const sun = new THREE.DirectionalLight(0xffffff, 2.2);
 sun.position.set(1.5, 3, 2.5);
 sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.mapSize.set(SHADOW_SIZE, SHADOW_SIZE);
 sun.shadow.bias = -0.0005;
 scene.add(sun, sun.target);
 
@@ -542,6 +586,8 @@ resize();
 let abortCtl = null;
 // 分片与并发：小文件用 64KB 少开线程，大文件用 256KB + 更多线程把带宽吃满。
 const PAR_CHUNK_MIN = 64 * 1024;
+// 整次下载是否被判为「卡死」：parallelFetch 的看门狗会置位，download() 的单流兜底循环也看它。
+let downloadStalled = false;
 const PAR_CHUNK_MID = 128 * 1024;
 const PAR_CHUNK_MAX = 192 * 1024;
 const PAR_WORKERS_MAX = 16;
@@ -615,7 +661,8 @@ async function parallelFetch({ urls, total, onProgress, signal }) {
   let got = 0;
   // 看门狗用：最后一次收到字节的时间，以及「整体卡住」标记。
   let lastGot = performance.now();
-  let stalled = false;
+  // downloadStalled 提到模块级：parallelFetch 看门狗判定卡死后，外层 attempt 循环也要跟着停。
+  let stalled = (downloadStalled = false);
 
   const worker = async (offset) => {
     for (;;) {
@@ -681,6 +728,7 @@ async function parallelFetch({ urls, total, onProgress, signal }) {
     if (performance.now() - lastGot > 20000) {
       clearInterval(watchdog);
       stalled = true;
+      downloadStalled = true;
     }
   }, 2000);
   try {
@@ -692,6 +740,7 @@ async function parallelFetch({ urls, total, onProgress, signal }) {
 }
 
 async function download(m, onProgress, signal) {
+  downloadStalled = false;
   const key = modelUrl(m);
   const hit = await cacheGet(key);
   if (hit) return hit.arrayBuffer();
@@ -744,7 +793,7 @@ async function download(m, onProgress, signal) {
   const attempt = async (target, patient = false, floor = 120 * 1024) => {
     let lastErr = null;
     for (let i = 0; i < 2; i++) {
-      if (signal?.aborted || stalled) throw new DOMException("已取消", "AbortError");
+      if (signal?.aborted || downloadStalled) throw new DOMException("已取消", "AbortError");
       try {
         const res = await fetchFirstByte(target);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -807,7 +856,7 @@ async function download(m, onProgress, signal) {
     }
     let lastErr = null;
     for (let i = 0; !blob && i < targets.length; i++) {
-      if (signal?.aborted || stalled) throw new DOMException("已取消", "AbortError");
+      if (signal?.aborted || downloadStalled) throw new DOMException("已取消", "AbortError");
       try {
         blob = await attempt(targets[i], i === targets.length - 1);
         break;
@@ -861,8 +910,52 @@ function matchWindingToNormals(geo) {
   if (flipped) idx.needsUpdate = true;
 }
 
+// 手机上一张 4096×4096 的 RGBA 贴图就是 64MB 显存，几个角色叠起来直接把驱动打崩。
+// 这里在模型建好之前把超限的贴图缩到 TEXTURE_CAP，并限制各向异性过滤。
+function budgetTextures(root) {
+  if (!MOBILE || !root) return;
+  const seen = new Set();
+  const shrink = (t) => {
+    if (!t || !t.isTexture || seen.has(t)) return;
+    seen.add(t);
+    try { t.anisotropy = Math.min(t.anisotropy || 1, LOW_POWER ? 1 : 2); } catch {}
+    if (t.isCompressedTexture) return;
+    const img = t.image;
+    if (!img) return;
+    const iw = img.width || img.videoWidth || 0;
+    const ih = img.height || img.videoHeight || 0;
+    const big = Math.max(iw, ih);
+    if (!big || big <= TEXTURE_CAP) return;
+    const k = TEXTURE_CAP / big;
+    try {
+      const c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(iw * k));
+      c.height = Math.max(1, Math.round(ih * k));
+      const ctx = c.getContext("2d");
+      if (!ctx) return;
+      ctx.drawImage(img, 0, 0, c.width, c.height);
+      t.image = c;
+      t.mipmaps = [];
+      t.needsUpdate = true;
+    } catch {}
+  };
+  const scan = (m) => {
+    if (!m) return;
+    for (const key of Object.keys(m)) {
+      const v = m[key];
+      if (v && v.isTexture) shrink(v);
+    }
+  };
+  root.traverse((o) => {
+    if (Array.isArray(o.material)) o.material.forEach(scan);
+    else if (o.material) scan(o.material);
+    if (o.userData && o.userData.origMat) scan(o.userData.origMat);
+  });
+}
+
 function makePuppet(gltf, entry) {
   const root = gltf.scene;
+  budgetTextures(root);
   root.updateMatrixWorld(true);
   const bones = new Map(); // name -> bone
   const rest = new Map();  // bone -> rest transforms (local + world), captured before any animation
@@ -3264,6 +3357,7 @@ function mouthTracks(p, slot) {
 }
 function furniturePuppet(gltf, id) {
   const root = gltf.scene;
+  budgetTextures(root);
   const p = { entry: { name: id }, root, mixer: new THREE.AnimationMixer(root), clips: gltf.animations, toonables: [], outlines: [] };
   const meshes = [];
   root.traverse((o) => o.isMesh && meshes.push(o));

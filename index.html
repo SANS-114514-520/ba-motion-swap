@@ -301,6 +301,15 @@
   <p>换系统自带浏览器（Chrome、Edge、Safari）打开；在微信里可以点右上角「⋯」→「在浏览器中打开」，也可以先把微信更新到最新版。</p>
   <p><button type="button" onclick="location.reload()">重新加载</button></p>
 </div>
+<div id="gl-warn" class="boot-warn gl-warn" hidden>
+  <strong>显卡上下文被系统回收了</strong>
+  <p>手机内存吃紧时，系统会强制收回 WebGL 上下文，表现就是模型消失或整页白掉。这一页的模型还留在内存里，可以试着恢复。</p>
+  <p id="gl-warn-tip">如果反复出现，请关掉其它 App 后重试，或换用系统浏览器；爱丽丝已经把画质降到适合手机的档位了。</p>
+  <p>
+    <button type="button" id="gl-reload">重新加载</button>
+    <button type="button" id="gl-lite" hidden>再省一点画质</button>
+  </p>
+</div>
 <noscript>
   <div class="boot-warn">
     <strong>需要开启 JavaScript</strong>
@@ -340,6 +349,6 @@
     }, 15000);
   })();
 </script>
-<script type="module" src="./app.js?v=mxbudpol"></script>
+<script type="module" src="./app.js?v=mxg6c2ld"></script>
 </body>
 </html>

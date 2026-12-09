@@ -475,3 +475,6 @@ body.lab .lab-only { display: inline-flex !important; }
   cursor: pointer;
   font: inherit;
 }
+/* 显存被回收时的提示，位置比白屏提示高一点，免得挡住底栏 */
+.gl-warn { bottom: 88px; }
+.gl-warn button + button { margin-left: 8px; }
