@@ -1,7 +1,7 @@
 import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
-import { zhClip } from "./labels-zh.js?v=mxg6c2ld";
+import { zhClip } from "./labels-zh.js?v=mxg7mpa1";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -99,14 +99,14 @@ const mirrorList = (path) => {
     `https://ghproxy.net/${raw}`,
   ];
 };
-const namesZh = await fetch("./names-zh.json?v=mxg6c2ld").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
-const furnitureZh = await fetch("./furniture-zh.json?v=mxg6c2ld").then((r) => r.json()).catch(() => ({}));
+const namesZh = await fetch("./names-zh.json?v=mxg7mpa1").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
+const furnitureZh = await fetch("./furniture-zh.json?v=mxg7mpa1").then((r) => r.json()).catch(() => ({}));
 // 学院表：{ base 名: millennium|trinity|... }，由 tools/build-schools-zh.mjs 用古书馆 kivo.wiki 的学生数据生成
-const schoolsZh = await fetch("./schools-zh.json?v=mxg6c2ld").then((r) => r.json()).catch(() => ({}));
+const schoolsZh = await fetch("./schools-zh.json?v=mxg7mpa1").then((r) => r.json()).catch(() => ({}));
 // 站点自托管清单：本部署的 models/ 目录里实际带了哪些文件（由 tools/pack-models.mjs 生成）。
 // 只有出现在这个清单里的模型才会先尝试同源下载，避免每个模型都吃一次 404。
 const hostedModels = new Set(
-  await fetch("./models-hosted.json?v=mxg6c2ld")
+  await fetch("./models-hosted.json?v=mxg7mpa1")
     .then((r) => (r.ok ? r.json() : []))
     .catch(() => []),
 );
@@ -1511,6 +1511,7 @@ function applyOptionalProps() {
   const d = driver();
   if (!d) return;
   propsFor(d, model, swap, propsMode(), action?.getClip());
+  syncBorrowedWeapons();
 }
 // d = the puppet playing the clip, model = the one shown (the same without a swap)
 function propsFor(d, model, swap, mode, clip) {
@@ -2205,6 +2206,13 @@ async function load(modelEntry, motionEntry, wantAnim) {
     setupMouthMenu();
     syncHaloOptions();
     applyLook();
+    // 换了学生，之前借来的武器已经从旧骨架上拆掉了，重新按当前选择搬一次
+    gunWeaponCache = { model: null, list: [] };
+    if (document.body.classList.contains("lab") && gunBorrow) {
+      const sel = $("gun-src");
+      if (sel) sel.value = gunBorrow;
+      applyGunDonor();
+    }
     setClips(wantAnim);
     syncCafeOptions();
     $("retarget-note").classList.add("hidden");
@@ -2298,7 +2306,8 @@ function setLab(on) {
   document.body.classList.toggle("lab", !!on);
   $("lab-dialog")?.close();
   try { if (on) localStorage.setItem(LAB_KEY, "1"); else localStorage.removeItem(LAB_KEY); } catch {}
-  if (on && model) fillHaloDonors();
+  if (on && model) { fillHaloDonors(); fillGunDonors(); }
+  if (!on) { clearGunDonorClones(); gunBorrow = ""; if (model) { const sel = $("gun-src"); if (sel) sel.value = ""; applyOptionalProps(); } }
 }
 // 换父节点但保持世界变换不变（否则遇到父级带缩放的骨骼，光环会被放大成巨型圆环）
 function reparentKeepWorld(obj, newParent) {
@@ -2375,8 +2384,173 @@ async function applyHaloDonor() {
     haloDonorClones.push(clone);
   }
 }
+// ---------- 实验区：借用别的学生的武器（把对方的武器网格搬到自己的持枪骨骼上） ----------
+const GUN_KEY = "ba-gun-src";
+let gunBorrow = (() => { try { return localStorage.getItem(GUN_KEY) || ""; } catch { return ""; } })();
+let gunDonorClones = [];
+let gunDonorToken = 0;
+let gunWeaponCache = { model: null, list: [] };
+let gunDiag = "";
+const vmGun = (k) => { gunDiag = k; console.warn("[gun]", k); };
+
+function weaponBoneOf(root) {
+  if (!root) return null;
+  let bone = null;
+  root.traverse((o) => {
+    if (bone || !o.isBone) return;
+    const n = normName(o.name);
+    if (n === "bip001weapon" || n === "weapon" || n === "weaponr" || n === "weaponl") bone = o;
+  });
+  if (!bone) bone = nodeNamed(root, /^bip0*1?_?weapon$/i) ?? null;
+  if (!bone) {
+    root.traverse((o) => {
+      if (!bone && o.isBone && /(?:^|_)(?:hand|weapon)(?:_?[rl])?$/i.test(o.name)) bone = o;
+    });
+  }
+  return bone;
+}
+
+// 武器 = 名字像枪炮/刀剑，且不是身体、光环、描边
+function looksLikeWeapon(o) {
+  if (!o?.isMesh || o.userData.isOutline) return false;
+  if (/halo|outline/i.test(o.name)) return false;
+  return /weapon|rifle|pistol|launcher|sniper|shotgun|smg|grenade|bazooka|cannon|sword|blade|spear|bow/i.test(o.name);
+}
+
+function ownWeaponMeshes() {
+  if (!model) return [];
+  if (gunWeaponCache.model === model) return gunWeaponCache.list;
+  const bone = weaponBoneOf(model.root);
+  const list = [];
+  const add = (o) => { if (o && !list.includes(o)) list.push(o); };
+  for (const o of model.props) if (looksLikeWeapon(o)) add(o);
+  // 挂在持枪骨骼下的附件（弹匣、瞄准镜、枪身分包）一并算作武器
+  if (bone) {
+    bone.traverse((o) => {
+      if (o.isMesh && !o.userData.isOutline && !/halo|outline/i.test(o.name)) add(o);
+    });
+  }
+  gunWeaponCache = { model, list };
+  return list;
+}
+
+function hideOwnWeapons() {
+  for (const o of ownWeaponMeshes()) o.visible = false;
+}
+
+function clearGunDonorClones() {
+  for (const c of gunDonorClones) c.parent?.remove(c);
+  gunDonorClones = [];
+}
+
+// step() 每帧都会调 applyOptionalProps，借用期间要把它重新显示出来的自带武器再压回去
+function syncBorrowedWeapons() {
+  if (!gunBorrow) return;
+  if (gunBorrow === "off") hideOwnWeapons();
+  else hideOwnWeapons();
+}
+
+function fillGunDonors() {
+  const sel = $("gun-src");
+  if (!sel) return;
+  const keep = sel.value;
+  sel.replaceChildren(
+    new Option("模型自带", ""),
+    new Option("隐藏枪械", "off"),
+    ...[...models].sort((a, b) => title(a).localeCompare(title(b), "zh-Hans-CN")).map((m) => new Option(title(m), m.name)),
+  );
+  sel.value = [...sel.options].some((o) => o.value === keep) ? keep : "";
+  // 刷新清单后把上次选的武器来源恢复回去
+  if (!keep && gunBorrow && [...sel.options].some((o) => o.value === gunBorrow)) sel.value = gunBorrow;
+}
+
+// 持枪的手：BA 的骨架里武器挂在独立的 Bip001_Weapon 上，直接跟 Weapon 骨骼走会贴在胯部，
+// 所以优先挂到右手骨骼上，让它跟着动画里真正的手走。
+function handBoneOf(root) {
+  if (!root) return null;
+  const bones = [];
+  root.traverse((o) => { if (o.isBone && /hand/i.test(o.name) && !/finger|thumb|index|middle|ring|pinky/i.test(o.name)) bones.push(o); });
+  if (!bones.length) return null;
+  // 优先右手
+  return bones.find((b) => /(?:^|_)(?:r|right)(?:_|$)|right/i.test(b.name)) ?? bones[0];
+}
+
+async function applyGunDonor() {
+  const sel = $("gun-src");
+  const pick = sel?.value ?? "";
+  const token = ++gunDonorToken;
+  clearGunDonorClones();
+  gunBorrow = pick;
+  if (!model) return;
+  if (!pick) { applyOptionalProps(); return; }
+  if (pick === "off") { hideOwnWeapons(); return; }
+  const entry = byName.get(pick);
+  if (!entry) { gunBorrow = ""; return; }
+  hideOwnWeapons();
+  const donor = await haloDonorPuppet(entry).catch((e) => { console.warn("借用枪械失败", e); return null; });
+  if (!donor || token !== gunDonorToken || !model) return;
+  donor.root.updateMatrixWorld(true);
+  const srcBone = weaponBoneOf(donor.root);
+  if (!srcBone) { vmGun("no-donor-bone"); return; }
+  const dstBone = weaponBoneOf(model.root) ?? model.head;
+  if (!dstBone) { vmGun("no-target-bone"); return; }
+  const srcAnchor = handBoneOf(donor.root) ?? srcBone;
+  const dstAnchor = handBoneOf(model.root) ?? dstBone;
+  const from = srcAnchor.matrixWorld.clone().invert();
+  const meshes = [];
+  srcBone.traverse((o) => { if (looksLikeWeapon(o)) meshes.push(o); });
+  // 兜底：有些模型把枪放在 Weapon 骨骼的兄弟节点上，按名字再扫一遍
+  if (!meshes.length) donor.root.traverse((o) => { if (looksLikeWeapon(o)) meshes.push(o); });
+  for (const m of meshes) {
+    if (!m.geometry) continue;
+    m.updateWorldMatrix(true, false);
+    const clone = new THREE.Mesh(m.geometry, m.material);
+    clone.name = m.name || "borrowed-weapon";
+    clone.frustumCulled = false;
+    clone.visible = true;
+    new THREE.Matrix4().multiplyMatrices(from, m.matrixWorld)
+      .decompose(clone.position, clone.quaternion, clone.scale);
+    // 位置钉在手掌中心附近，只保留「相对手的朝向」：跨骨架直接搬绝对偏移会飞到地上
+    clone.position.set(0, -0.05, 0.03);
+    clone.rotateZ(Math.PI / 2);
+    clone.updateMatrix();
+    dstAnchor.add(clone);
+    gunDonorClones.push(clone);
+  }
+  vmGun(`ok:${meshes.length}:${dstAnchor.name || dstAnchor.type}`);
+}
+// 真机 / 远程调试用：确认枪械借用状态
+try {
+  window.__gun = () => ({
+    borrow: gunBorrow,
+    clones: gunDonorClones.length,
+    cloneNames: gunDonorClones.map((c) => c.name).slice(0, 8),
+    ownVisible: ownWeaponMeshes().filter((o) => o.visible).length,
+    ownTotal: ownWeaponMeshes().length,
+    diag: gunDiag,
+    detail: gunDonorClones.map((c) => {
+      const g = c.geometry;
+      if (!g.boundingBox) g.computeBoundingBox();
+      const b = g.boundingBox;
+      c.updateWorldMatrix(true, false);
+      return {
+        name: c.name,
+        scale: c.scale.toArray().map((v) => +v.toFixed(3)),
+        world: [c.matrixWorld.elements[12], c.matrixWorld.elements[13], c.matrixWorld.elements[14]].map((v) => +v.toFixed(3)),
+        size: [b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z].map((v) => +v.toFixed(3)),
+        visible: c.visible,
+        mat: (() => {
+          const m = Array.isArray(c.material) ? c.material[0] : c.material;
+          return m ? { type: m.type, transparent: m.transparent, opacity: m.opacity, hasMap: !!m.map, side: m.side, depthWrite: m.depthWrite } : null;
+        })(),
+      };
+    }),
+  });
+} catch {}
+
 function wireLab() {
   try { fillHaloDonors(); } catch (e) { console.warn("光环来源清单初始化失败", e); }
+  try { fillGunDonors(); } catch (e) { console.warn("枪械来源清单初始化失败", e); }
   const btn = $("lab-btn"), dlg = $("lab-dialog"), form = $("lab-form"), pass = $("lab-pass"), msg = $("lab-msg");
   if (!btn || !dlg || !form) return;
   btn.addEventListener("click", () => { msg.textContent = ""; pass.value = ""; dlg.showModal(); pass.focus(); });
@@ -2387,6 +2561,12 @@ function wireLab() {
   });
   $("lab-lock")?.addEventListener("click", () => setLab(false));
   $("halo-src")?.addEventListener("change", () => { applyHaloDonor(); applyHalo(); });
+  $("gun-src")?.addEventListener("change", () => {
+    const v = $("gun-src").value;
+    gunBorrow = v;
+    try { if (v) localStorage.setItem(GUN_KEY, v); else localStorage.removeItem(GUN_KEY); } catch {}
+    applyGunDonor();
+  });
   try { if (localStorage.getItem(LAB_KEY) === "1") document.body.classList.add("lab"); } catch {}
 }
 
