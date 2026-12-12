@@ -1,7 +1,8 @@
 import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
-import { zhClip } from "./labels-zh.js?v=mxg80buh";
+import { RoomEnvironment } from "./vendor/addons/environments/RoomEnvironment.js";
+import { zhClip } from "./labels-zh.js?v=mxknceer";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -12,6 +13,16 @@ import {
   createMxOutlineMaterial,
   isSharedMxTexture,
 } from "./mx-shaders.js";
+import {
+  LANGUAGES,
+  getLang,
+  getLangMeta,
+  setLang,
+  onLangChange,
+  applyDomTranslations,
+  t,
+} from "./i18n.js";
+import { analyse, buildTexture, deleteItem, DEFAULT_SETTINGS as BG_DEFAULTS, listItems, makePhotoBackdrop, makeThumb, MAX_ITEMS as BG_MAX_ITEMS, saveItem, sixFaces } from "./backgrounds.js";
 
 const CACHE_NAME = "ba-models-v1";
 // 给 index.html 里那段兜底脚本看：模块真的跑起来了（说明内核没被语法卡住）。
@@ -50,23 +61,103 @@ function requestPersist() {
   try { navigator.storage?.persist?.(); } catch {}
 }
 
+// ---------- language menu & initial static i18n ----------
+applyDomTranslations(document);
+const langBtn = $("lang-btn");
+const langMenu = $("lang-menu");
+const langCodeEl = $("lang-code");
+
+function syncLangMenuUi() {
+  const cur = getLang();
+  langCodeEl.textContent = getLangMeta(cur).short;
+  for (const opt of langMenu.querySelectorAll(".lang-opt")) {
+    opt.setAttribute("aria-checked", String(opt.dataset.lang === cur));
+  }
+}
+
+function setLangMenuOpen(open) {
+  langMenu.hidden = !open;
+  langBtn.setAttribute("aria-expanded", String(open));
+}
+
+for (const l of LANGUAGES) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "lang-opt";
+  b.setAttribute("role", "menuitemradio");
+  b.dataset.lang = l.code;
+  const name = document.createElement("span");
+  name.textContent = l.label;
+  const check = document.createElement("span");
+  check.className = "lang-check";
+  check.setAttribute("aria-hidden", "true");
+  check.textContent = "✓";
+  b.append(name, check);
+  b.addEventListener("click", () => {
+    setLang(l.code);
+    setLangMenuOpen(false);
+  });
+  langMenu.append(b);
+}
+syncLangMenuUi();
+onLangChange(syncLangMenuUi);
+
+langBtn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  setLangMenuOpen(langMenu.hidden);
+});
+langBtn.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    setLangMenuOpen(true);
+    (langMenu.querySelector('[aria-checked="true"]') ?? langMenu.querySelector(".lang-opt"))?.focus();
+  }
+});
+langMenu.addEventListener("keydown", (e) => {
+  const opts = [...langMenu.querySelectorAll(".lang-opt")];
+  const idx = opts.indexOf(document.activeElement);
+  if (e.key === "ArrowDown") {
+    e.preventDefault();
+    opts[(idx + 1) % opts.length]?.focus();
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    opts[(idx - 1 + opts.length) % opts.length]?.focus();
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    e.stopPropagation();
+    setLangMenuOpen(false);
+    langBtn.focus();
+  }
+});
+document.addEventListener("click", (e) => {
+  if (!langMenu.hidden && !e.target.closest(".lang-wrap")) setLangMenuOpen(false);
+});
+
 // ---------- theme: system / light / dark (the 3D background colour is separate) ----------
 const THEME_KEY = "ba-viewer-theme";
 const THEMES = ["system", "light", "dark"];
 const THEME_ICON = { system: "◐", light: "☀", dark: "☾" };
 const THEME_NAME = { system: "跟随系统", light: "浅色", dark: "深色" };
 let theme = "system";
-function setTheme(t, save = true) {
-  theme = THEMES.includes(t) ? t : "system";
+function setTheme(nextTheme, save = true) {
+  theme = THEMES.includes(nextTheme) ? nextTheme : "system";
   if (theme === "system") delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = theme;
   $("theme-toggle").textContent = THEME_ICON[theme];
-  $("theme-toggle").title = `主题：${THEME_NAME[theme]} (T)`;
+  $("theme-toggle").title = t("theme.title", { theme: t(`theme.${theme}`) });
   if (save) try { theme === "system" ? localStorage.removeItem(THEME_KEY) : localStorage.setItem(THEME_KEY, theme); } catch {}
 }
 try { setTheme(localStorage.getItem(THEME_KEY) || "system", false); } catch { setTheme("system", false); }
 const cycleTheme = () => setTheme(THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length]);
 $("theme-toggle").addEventListener("click", cycleTheme);
+onLangChange(() => setTheme(theme, false));
+
+// phones / touch-only: no keyboard, so drop the "(/)" hint from the search box
+const noKeyboard = matchMedia("(max-width: 720px), (hover: none) and (pointer: coarse)");
+const syncKeyHints = () => { $("search").placeholder = noKeyboard.matches ? t("search.placeholder") : t("search.placeholderKey"); };
+noKeyboard.addEventListener?.("change", syncKeyHints);
+syncKeyHints();
+onLangChange(syncKeyHints);
 
 // ---------- manifest ----------
 const manifest = await fetch("./models.json").then((r) => r.json());
@@ -99,17 +190,17 @@ const mirrorList = (path) => {
     `https://ghproxy.net/${raw}`,
   ];
 };
-const namesZh = await fetch("./names-zh.json?v=mxg80buh").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
-const furnitureZh = await fetch("./furniture-zh.json?v=mxg80buh").then((r) => r.json()).catch(() => ({}));
+const namesZh = await fetch("./names-zh.json?v=mxknceer").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
+const furnitureZh = await fetch("./furniture-zh.json?v=mxknceer").then((r) => r.json()).catch(() => ({}));
 // 学院表：{ base 名: millennium|trinity|... }，由 tools/build-schools-zh.mjs 用古书馆 kivo.wiki 的学生数据生成
-const schoolsZh = await fetch("./schools-zh.json?v=mxg80buh").then((r) => r.json()).catch(() => ({}));
-// 站点自托管清单：本部署的 models/ 目录里实际带了哪些文件（由 tools/pack-models.mjs 生成）。
+const schoolsZh = await fetch("./schools-zh.json?v=mxknceer").then((r) => r.json()).catch(() => ({}));
+// 站点自托管清单：本部署的 models/ 目录里实际带了哪些文件（由 tools/sync-v3.mjs 生成）。
 // 只有出现在这个清单里的模型才会先尝试同源下载，避免每个模型都吃一次 404。
-const hostedModels = new Set(
-  await fetch("./models-hosted.json?v=mxg80buh")
-    .then((r) => (r.ok ? r.json() : []))
-    .catch(() => []),
-);
+// 历史上这个文件是纯数组，新脚本写成 { base, files }，两种都认。
+const hostedList = await fetch("./models-hosted.json?v=mxknceer")
+  .then((r) => (r.ok ? r.json() : []))
+  .catch(() => []);
+const hostedModels = new Set(Array.isArray(hostedList) ? hostedList : (hostedList?.files ?? []));
 const SCHOOLS = [
   ["millennium", "千年"], ["trinity", "圣三一"], ["gehenna", "格黑娜"], ["abydos", "阿拜多斯"],
   ["hyakkiyako", "百鬼夜行"], ["shanhaijing", "山海经"], ["redwinter", "红冬"], ["valkyrie", "瓦尔基里"],
@@ -126,11 +217,88 @@ const title = (m) => (m?.display ? m.display : (m?.variant ? `${zhBase(m)}（${z
 // 国内优先走 jsDelivr 的国内镜像（GitHub Pages 在国内常常很慢）
 const SELF_CDN = "https://cdn.jsdmirror.com/gh/SANS-114514-520/ba-motion-swap@main";
 const SELF_BUNDLED = ["Arisu.glb", "Shiroko.glb", "Hoshino.glb", "Aru.glb", "Yuuka.glb", "Mika.glb", "Hina.glb", "Asuna.glb", "Azusa.glb", "Koharu.glb"];
+// 图标优先走同源（我们自己铺了 icons/），CDN 只当兜底——国内镜像站偶尔会回 421/HTML
 const iconUrl = (m) =>
-  m?.icon != null ? `${SELF_CDN}/icons/${m.icon}.webp` : null;
-const iconFallbackUrl = (m) => (m?.icon != null ? `./icons/${m.icon}.webp` : null);
+  m?.icon != null ? `./icons/${m.icon}.webp` : null;
+const iconFallbackUrl = (m) => (m?.icon != null ? `${SELF_CDN}/icons/${m.icon}.webp` : null);
+
+// ---------- category search ----------
+// "school trinity", "school:trinity", "role healer", "weapon sr"… filter by SchaleDB categories (student-info.json,
+// names in every language), and a bare school or club name ("trinity", "トリニティ", "veritas") works too.
+const SEARCH_KEYS = {
+  school: "school", academy: "school", club: "club", type: "type", squad: "type", role: "role", class: "role",
+  position: "position", pos: "position", attack: "attack", bullet: "attack", armor: "armor", armour: "armor",
+  defense: "armor", defence: "armor", weapon: "weapon", gun: "weapon", star: "star", stars: "star", rarity: "star",
+};
+const CJK = /[぀-ヿ㐀-鿿가-힯]/; // kana, CJK ideographs, Hangul
+const searchTags = new Map(); // model -> { category: [names in every language] }
+const searchVocab = {}; // category -> every name of every value
+// a name matches when it, or one of its words, starts with the text (CJK text: anywhere in it)
+const nameHit = (n, v) => (CJK.test(v) ? n.includes(v) : n.startsWith(v) || n.split(/[\s\-&().,/]+/).some((w, i, ws) => ws.slice(i).join(" ").startsWith(v)));
+const tagHit = (names, v) => !!names?.some((n) => nameHit(n, v));
+fetch("./student-info.json").then((r) => (r.ok ? r.json() : null)).then((info) => {
+  if (!info) return;
+  for (const c of info.categories) searchVocab[c] = Object.values(info.values[c]).flat();
+  for (const m of models) {
+    const id = typeof m.icon === "number" ? String(m.icon) : info.npcs[m.name];
+    const codes = id && info.students[id];
+    if (!codes) continue;
+    const tags = {};
+    info.categories.forEach((c, i) => { if (codes[i] != null) tags[c] = info.values[c][codes[i]] ?? [codes[i].toLowerCase()]; });
+    searchTags.set(m, tags);
+  }
+  if ($("search").value.trim()) renderList();
+}).catch((e) => console.warn("[search] student-info.json unavailable, searching names only:", e));
+// Splits a query into category terms and bare words. A keyword takes the words after it while they're part of some
+// value of its category ("school red winter"); anything else is a bare word. A keyword with no value is a bare word
+// too, so "Akane (School Uniform)" is still found by "school uniform".
+function parseSearch(q) {
+  const terms = [], bare = [];
+  let cur = null;
+  const drop = () => { if (cur && !cur.words.length) { terms.splice(terms.indexOf(cur), 1); bare.push(cur.key); } cur = null; };
+  for (const tok of q.split(/\s+/).filter(Boolean)) {
+    const kv = tok.match(/^([a-z]+):(.*)$/);
+    const key = kv ? kv[1] : tok;
+    if (SEARCH_KEYS[key]) {
+      drop();
+      cur = { cat: SEARCH_KEYS[key], key: tok, words: kv?.[2] ? [kv[2]] : [] };
+      terms.push(cur);
+      continue;
+    }
+    if (cur && searchVocab[cur.cat]?.some((n) => nameHit(n, [...cur.words, tok].join(" ")))) { cur.words.push(tok); continue; }
+    drop();
+    bare.push(tok);
+  }
+  drop();
+  return { text: q, terms: terms.map((t) => ({ cat: t.cat, value: t.words.join(" ") })), bare };
+}
+function matchesSearch(m, s) {
+  const name = m.name.toLowerCase(), shown = title(m).toLowerCase();
+  const tags = searchTags.get(m);
+  for (const t of s.terms) if (!tagHit(tags?.[t.cat], t.value)) return false;
+  if (!s.bare.length) return true;
+  const text = s.bare.join(" ");
+  if (name.includes(text) || shown.includes(text)) return true;
+  // each bare word: part of the name, or a category value ("trinity", "healer", "トリニティ")
+  return s.bare.every((w) => name.includes(w) || shown.includes(w) || bareHit(tags, w));
+}
+// A bare word is a category value when it's a whole word of one (3+ letters), the start of one (4+ letters) or CJK
+// text in one, so short name searches like "ari" don't pull in all of Arius. Keywords on their own ("school") aren't.
+function bareHit(tags, w) {
+  if (!tags || SEARCH_KEYS[w] || (w.length < 3 && !CJK.test(w))) return false;
+  return Object.values(tags).some((names) => names.some((n) => CJK.test(w) ? n.includes(w)
+    : n.split(/[\s\-&().,/]+/).some((x) => x === w || (w.length >= 4 && x.startsWith(w))) || (w.length >= 4 && n.startsWith(w))));
+}
+
 
 const cached = new Set(); // model names fully downloaded
+let lastStorageUsage = null;
+
+function syncStorageText() {
+  let text = t("storage.downloaded", { n: cached.size });
+  if (lastStorageUsage != null) text += ` · ${fmtMB(lastStorageUsage)}`;
+  $("storage").textContent = text;
+}
 
 async function refreshCacheState() {
   // 先把列表画出来：Cache Storage 在全新 profile 里首次打开可能要好几秒，
@@ -140,12 +308,11 @@ async function refreshCacheState() {
   try { urls = new Set(await cachedUrls()); } catch {}
   cached.clear();
   for (const m of models) if (urls.has(modelUrl(m))) cached.add(m.name);
-  let text = `${cached.size} 个已下载`;
   try {
     const est = await navigator.storage?.estimate?.();
-    if (est?.usage != null) text += ` · ${fmtMB(est.usage)}`;
+    if (est?.usage != null) lastStorageUsage = est.usage;
   } catch {}
-  $("storage").textContent = text;
+  syncStorageText();
   renderList();
 }
 
@@ -158,7 +325,16 @@ let motionSrc = null;    // model entry whose animations are used (null = the mo
 const OWN_RIG = new Set(["Rio's Bot", "Kei (Prototype)"]);
 const canPair = (a, b) => !a || !b || a === b || (!OWN_RIG.has(a.name) && !OWN_RIG.has(b.name));
 let pickMode = "model";  // what a click in the list picks: "model", "motion" or "part:<i>" (a furniture participant)
+let cafe = null;         // { it, host, clipName, furn: {p, action} | null, others: [participant] }
 const partIndex = () => (pickMode.startsWith("part:") ? Number(pickMode.slice(5)) : -1);
+
+function syncPickHint() {
+  const part = pickMode.startsWith("part:") ? cafe?.others[Number(pickMode.slice(5))] : null;
+  $("pick-hint").textContent = part ? t("hint.pickPart", { name: title(part.orig) })
+    : pickMode === "model" ? t("hint.pickModel")
+    : current ? t("hint.pickMotion", { name: title(current) })
+    : t("hint.pickMotionGeneric");
+}
 
 function setPickMode(mode) {
   if (mode === "motion" && OWN_RIG.has(current?.name)) mode = "model";
@@ -166,10 +342,7 @@ function setPickMode(mode) {
   $("tab-model").setAttribute("aria-selected", String(mode === "model"));
   $("tab-motion").setAttribute("aria-selected", String(mode === "motion"));
   $("sidebar").classList.toggle("motion-mode", mode === "motion");
-  const part = mode.startsWith("part:") ? cafe?.others[Number(mode.slice(5))] : null;
-  $("pick-hint").textContent = part ? `选择由谁扮演 ${title(part.orig)} 的部分。`
-    : mode === "model" ? "选择要展示的学生。"
-    : `选择 ${current ? title(current) : "模型"} 使用谁的动作。`;
+  syncPickHint();
   renderList();
 }
 $("tab-model").addEventListener("click", () => setPickMode("model"));
@@ -257,6 +430,7 @@ try {
 
 function renderList() {
   const q = $("search").value.trim().toLowerCase();
+  const search = q ? parseSearch(q) : null;
   const filters = filterState();
   const filtered = FILTER_BOXES.some((id) => filters[id]) || filters.type !== "all" || filters.schools.length > 0;
   const list = $("list");
@@ -269,13 +443,13 @@ function renderList() {
     own.className = "own";
     own.dataset.own = "1";
     own.setAttribute("aria-selected", String(part ? part.entry === part.orig : !motionSrc));
-    own.textContent = part ? `使用 ${title(part.orig)}（原本）` : `使用 ${title(current)} 自身的动作`;
+    own.textContent = part ? t("list.useOriginal", { name: title(part.orig) }) : t("list.useOwnMotions", { name: title(current) });
     li.append(own);
     list.append(li);
   }
   let group = null, lastBase = null;
   for (const m of models) {
-    if (q && !m.name.toLowerCase().includes(q) && !title(m).toLowerCase().includes(q) && !zhBase(m).toLowerCase().includes(q)) continue;
+    if (search && !matchesSearch(m, search)) continue;
     if (!passesFilters(m, filters)) continue;
     if (m.mergedInto) continue; // same 3D model as another entry; its animations are merged into that one
     if (m.base !== lastBase) {
@@ -300,7 +474,7 @@ function renderList() {
     const partner = part ? part.orig : pickMode === "motion" ? current : null;
     if (!canPair(m, partner)) {
       b.disabled = true;
-      b.title = OWN_RIG.has(m.name) ? `${title(m)} can't swap motions with anyone` : `${title(partner)} can't swap motions with anyone`;
+      b.title = t("list.cantSwap", { name: title(OWN_RIG.has(m.name) ? m : partner) });
     }
     let thumb;
     if (iconUrl(m)) {
@@ -318,32 +492,32 @@ function renderList() {
     thumb.className = "thumb";
     const label = document.createElement("span");
     label.className = "label";
-    label.textContent = zhVariant(m.variant);
+    label.textContent = m.variant ? zhVariant(m.variant) : t("list.defaultVariant");
     b.append(thumb, label);
     if (pickMode === "motion" && m === current) {
-      const t = document.createElement("span");
-      t.className = "tag";
-      t.textContent = "模型";
-      b.append(t);
+      const tag = document.createElement("span");
+      tag.className = "tag";
+      tag.textContent = t("list.tagModel");
+      b.append(tag);
     } else if (pickMode === "model" && m === motionSrc) {
-      const t = document.createElement("span");
-      t.className = "tag";
-      t.textContent = "动作";
-      b.append(t);
+      const tag = document.createElement("span");
+      tag.className = "tag";
+      tag.textContent = t("list.tagMotion");
+      b.append(tag);
     }
     const meta = document.createElement("span");
     meta.className = "meta" + (cached.has(m.name) ? " cached" : "");
-    meta.textContent = cached.has(m.name) ? "已下载" : fmtMB(m.size);
+    meta.textContent = cached.has(m.name) ? t("list.saved") : fmtMB(m.size);
     b.append(meta);
     group.append(b);
   }
   const shownCount = list.querySelectorAll("button.item").length;
-  $("match-count").textContent = filtered || q ? `${shownCount} 个结果` : `${shownCount} 个学生`;
+  $("match-count").textContent = filtered || q ? t("list.shownCount", { n: shownCount }) : t("list.studentsCount", { n: shownCount });
   if (!shownCount) {
     const li = document.createElement("li");
     li.className = "muted";
     li.style.padding = "8px";
-    li.textContent = filters["f-downloaded"] && !q && !filtered ? "尚未下载任何模型。" : filtered ? "没有符合筛选条件的学生。" : "没有匹配结果。";
+    li.textContent = filters["f-downloaded"] && !q && !filtered ? t("list.emptyDownloaded") : filtered ? t("list.emptyFiltered") : t("list.emptySearch");
     list.append(li);
   }
 }
@@ -458,6 +632,12 @@ $("gl-lite")?.addEventListener("click", () => {
 });
 
 const scene = new THREE.Scene();
+// the 3D environment (a stage, a room…) the students stand in; see "3D environment" below
+const envRoot = new THREE.Group();
+envRoot.name = "environment";
+scene.add(envRoot);
+let env = null; // { key, name, content, mixer, action, puppet (game furniture), item (upload), place }
+let envWanted = null, envReady = false; // the environment being loaded or shown; set up once the furniture list is known
 const BG_KEY = "ba-viewer-bg";
 const BG_DEFAULT = $("bg").defaultValue;
 try {
@@ -481,6 +661,11 @@ const HALO_KEY = "ba-viewer-halo";
 try {
   const saved = localStorage.getItem(HALO_KEY);
   if (["model", "motion", "off"].includes(saved)) $("halo").value = saved;
+} catch {}
+const HEADGEAR_KEY = "ba-viewer-headgear";
+try {
+  const saved = localStorage.getItem(HEADGEAR_KEY);
+  if (["model", "motion", "off"].includes(saved)) $("headgear").value = saved;
 } catch {}
 const SHADER_KEY = "ba-viewer-shader";
 try {
@@ -515,7 +700,9 @@ function syncSun() {
 }
 syncSun();
 
-const ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShadowMaterial({ opacity: 0.18 }));
+// polygon offset: drawn over a 3D environment's floor at the same height (the students' shadows always come
+// from this plane, so they look the same on any surface and in every shader)
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShadowMaterial({ opacity: 0.18, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
 ground.rotation.x = -Math.PI / 2;
 ground.receiveShadow = true;
 scene.add(ground);
@@ -525,6 +712,7 @@ scene.add(ground);
 const SHADOWS_KEY = "ba-viewer-shadows";
 function applyShadows() {
   sun.castShadow = ground.visible = $("shadows").checked;
+  ground.material.opacity = env ? 0.35 : 0.18; // stronger over a 3D environment, whose floors are often dark
 }
 try { if (localStorage.getItem(SHADOWS_KEY) === "0") $("shadows").checked = false; } catch {}
 applyShadows();
@@ -875,8 +1063,10 @@ async function download(m, onProgress, signal) {
 // ---------- puppets: one loaded student model, prepared for display ----------
 const PROP_NAME = /weapon|prop|gun|grenade|bomb|book|cake|gamepad|mouse|bag|food|shield|wheelchair|bike|cycle|mount|cockpit|bullet|brush|health|toggle|diary|flowerpot|balloon|parchment|pike|chain|dron|calculator|instrument|tank|truck|car_|drill|turret|rocket|firework|cheer|paper|letter|leaflet|pad|item|coin|ticket|punch|fist|stamp|candy|dessert|pie|milk|hotdog|corndog|hamburger|macaron|bowl|fish|cat|rabbit|telescope|spanner|shuriken|frypan|hipflask|firecracker|gohei|hagoita|dango|tube|tapwater|haniwa|pillow|parts|platform|map_|banana|seahouse|hive|magazine|amp|bass|mike|ex\d|trail|star/i;
 const BODY_NAME = /body|face|hair|eyemouth|eyebrow|^mouth_|halo|_eye|_mesh$/i;
-// "Mouth_401", and a second body's own set as "Mouth2_401" (Shigure (Hot Spring)'s cut-in body, Tsukuyo's disguise)
-const MOUTH = /^Mouth\d*_(\d+(?:_Flipped)?)$/i;
+// "Mouth_401", and a second body's own set as "Mouth2_401" (Shigure (Hot Spring)'s cut-in body, Tsukuyo's disguise).
+// Flipped shapes are "Mouth_603_Flipped", except Reisa (Magical)'s "Mouth_603_flip" (apparently a typo in the game's own files).
+const MOUTH = /^Mouth\d*_(\d+(?:_Flipped|_flip)?)$/i;
+const mouthCode = (m) => m[1].replace(/_flip(ped)?$/i, "_Flipped"); // one spelling for both
 
 function isProp(o) {
   const mats = [o.material].flat().map((m) => m?.name ?? "").join(" ");
@@ -993,12 +1183,48 @@ function makePuppet(gltf, entry) {
     if (MOUTH.test(o.name) || underHalo(o) || o.userData.alternate) continue;
     // props: only their equipment parts become accessories (Ui (Swimsuit)'s suitcase, not her mug)
     const fromProp = isProp(o);
-    const acc = splitAccessories(o, fromProp, ACCESSORY_BONES[entry.name]);
+    const acc = splitAccessories(o, fromProp, ACCESSORY_BONES[entry.name], ACCESSORY_WHOLE_PIECES.has(entry.name));
     // equipment cut from a prop (Serina (Christmas)'s gift bag, Ui (Swimsuit)'s suitcase) is still part
     // of that prop: in a motion swap it's hidden with the model's other props (see applyOptionalProps)
     if (acc) acc.userData.fromProp = fromProp;
     if (acc === o) p.accessories.push(o); // a whole mesh of equipment
     else if (acc) { meshes.push(acc); p.accessories.push(acc); }
+  }
+  p.headgear = [];
+  for (const o of [...meshes]) {
+    if (MOUTH.test(o.name) || underHalo(o) || o.userData.alternate || o.userData.accessory) continue;
+    // a "prop" mesh that is all headgear is headgear (Eimi (Battle)'s goggles are CH0337_Prop_Outline)
+    const hg = splitHeadgear(o, HEADGEAR_KEEP[entry.name], isProp(o));
+    if (hg === o) p.headgear.push(o);
+    else if (hg) { meshes.push(hg); p.headgear.push(hg); }
+  }
+  // the branches of the head that carry the headgear (bone_hat, Cap_Root, ...): moved onto another student's head
+  // when that student borrows this one's headgear (see headgearFor)
+  p.headgearRoots = [];
+  for (const o of p.headgear) {
+    for (const b of bonesUsedBy(o)) {
+      let top = null, worn = false;
+      for (let a = b; a && a !== head; a = a.parent) { top = a; worn ||= isHeadgearBone(a); }
+      if (top?.parent === head && worn && !p.headgearRoots.some((r) => r.obj === top)) p.headgearRoots.push({ obj: top, parent: head });
+    }
+  }
+  p.headSize = head ? headSize(head, meshes.filter((o) => o.isSkinnedMesh && !o.userData.headgear && !o.userData.accessory
+    && !MOUTH.test(o.name) && !underHalo(o) && !isProp(o) && !o.userData.alternate)) : null;
+  // how high each piece sits above the head bone (its middle, at rest): hats sit on top of the hair
+  for (const r of p.headgearRoots) {
+    const y0 = head.getWorldPosition(new THREE.Vector3()).y, v = new THREE.Vector3();
+    const inRoot = (b) => { for (let a = b; a; a = a.parent) if (a === r.obj) return true; return false; };
+    let sum = 0, n = 0;
+    for (const o of p.headgear) {
+      const g = o.geometry, si = g.attributes.skinIndex, sel = o.skeleton.bones.map(inRoot), used = drawnVertices(g);
+      for (const i of used ?? []) {
+        if (!sel[si.getComponent(i, 0)]) continue;
+        v.fromBufferAttribute(g.attributes.position, i);
+        o.applyBoneTransform(i, v);
+        sum += v.applyMatrix4(o.matrixWorld).y - y0; n++;
+      }
+    }
+    r.height = n ? sum / n : 0;
   }
   const mouthSets = new Map(); // "Mouth" / "Mouth2" -> code -> mesh
   for (const o of meshes) {
@@ -1008,12 +1234,12 @@ function makePuppet(gltf, entry) {
     if (m && o.morphTargetInfluences) {
       const set = o.name.slice(0, o.name.indexOf("_"));
       if (!mouthSets.has(set)) mouthSets.set(set, new Map());
-      mouthSets.get(set).set(m[1], o);
+      mouthSets.get(set).set(mouthCode(m), o);
       // mouth quads lie exactly on the face, so whichever is drawn last wins; three.js orders them by
       // distance, which put Hasumi's face over her mouth. Always draw mouths after the face.
       o.renderOrder = 1;
     }
-    else if (!o.userData.accessory && !o.userData.alternate && isProp(o)) p.props.push(o);
+    else if (!o.userData.accessory && !o.userData.headgear && !o.userData.alternate && isProp(o)) p.props.push(o);
     const src = o.material;
     const isHalo = underHalo(o) || /halo/i.test(src.name + " " + o.name);
     const mxPart = classifyMxPart(o, src, Boolean(m), isHalo);
@@ -1091,6 +1317,13 @@ function makePuppet(gltf, entry) {
   }
   p.squash = meshes.map(squashSwitch).filter(Boolean);
   p.switchParts = buildSwitchParts(root, meshes);
+  // Cafe clips that belong to a separate cafe body: the game plays them on that "(Cafe)" model, but the main
+  // file carries them too, and on the main body they break it (Saori (Dress)'s hips go through her dress).
+  // They're dropped here; the "(Cafe)" model has them.
+  if (CAFE_CLIPS_ELSEWHERE.has(entry.name)) p.clips = p.clips.filter((c) => !/^Cafe_/i.test(c.name));
+  // "Recorded", "Recorded_1", ...: Unity recorder leftovers in some files (Himari (Battle), Takane, Arisu (Battle),
+  // ...). They move no bones, only mouth shapes and the mesh node, so as animations they're a frozen rest pose.
+  p.clips = p.clips.filter((c) => !/^Recorded(_\d+)?$/i.test(c.name));
   p.switchDefaults = new Map();
   const groups = p.switchParts.map(({ plain, full }) => [...plain.meshes, ...full.meshes]);
   const members = groups.flat();
@@ -1430,14 +1663,22 @@ function hideAlternateParts(root, meshes) {
 // equipment keeps the rest (Ui (Swimsuit)'s mug stays a prop, her suitcase becomes an accessory)
 // Extra bones that belong to a student's accessory though their names don't say so: Serina (Christmas)'s
 // bell sits in her gift bag but hangs off its own bone_bell, beside bone_gift_bag.
+const CAFE_CLIPS_ELSEWHERE = new Set(["Saori (Dress)"]);
 const ACCESSORY_BONES = {
   "Serina (Christmas)": /^bone_bell/i,
 };
-function splitAccessories(o, equipmentOnly = false, extra = null) {
+// Students whose accessory pieces are only partly skinned to accessory bones: any piece of geometry that touches
+// one goes with the accessory. Hare (Camping)'s shoulder straps are as much on her collarbones and jacket as on
+// the strap bones (none of her jacket touches them).
+const ACCESSORY_WHOLE_PIECES = new Set(["Hare (Camping)"]);
+function splitAccessories(o, equipmentOnly = false, extra = null, wholePieces = false) {
   if (!o.isSkinnedMesh) return null;
   // clothing can also hang off the root (dress panels, coats, scarves, shoes): never treat it as an accessory.
-  // bone_Hand_L/R_Acc_01 carry wrist wear (Seia (Swimsuit)'s sleeves, Kasumi's and Ibuki's cuffs).
-  const CLOTHING = /dress|coat|scarf|shoe|skirt|cloth|cape|ribbon|tail|sleeve|hair|hood|collar|tie|hand_[lr]_acc/i;
+  // bone_Hand_L/R_Acc_01 carry wrist wear (Seia (Swimsuit)'s sleeves, Kasumi's and Ibuki's cuffs). Body and
+  // clothing bones can also sit under a node nothing is skinned to, which three.js doesn't make a bone, so the
+  // walk up stops there: Hare (Camping)'s jacket hem (Bone_Jumper_*_01 under Bone_Jumper_*_00), Tsukuyo's
+  // cardigan, chests and arm twist bones. Jackets worn over the shoulders hang off jacket_Root (Hina, Utaha).
+  const CLOTHING = /dress|coat|scarf|shoe|skirt|cloth|cape|ribbon|tail|sleeve|hair|hood|collar|tie|hand_[lr]_acc|jumper|jacket|jaket|jarket|cardigan|shawl|sodetake|swimsuit|breast|twist|bone_hip_/i;
   // equipment worn on the body: bags/backpacks, a back rig like Arisu (Battle)'s gear (wings, cannons),
   // or Himari's wheelchair (bone_wheelchair, bone_wheel_L/R)
   const EQUIPMENT = /gearbody|backpack|bag|jetpack|wheelchair/i;
@@ -1446,24 +1687,33 @@ function splitAccessories(o, equipmentOnly = false, extra = null) {
   const wheeled = bonesUsedBy(o).some((b) => { for (let a = b; a?.isBone; a = a.parent) if (EQUIPMENT.test(a.name) || extra?.test(a.name)) return true; return false; });
   const equipmentBone = (n) => EQUIPMENT.test(n) || !!extra?.test(n) || (wheeled && /wheel/i.test(n));
   const isEquipment = (b) => { for (let a = b; a?.isBone; a = a.parent) if (equipmentBone(a.name)) return true; return false; };
+  const onHead = (b) => { for (let a = b; a; a = a.parent) if (/^Bip001_Head$/i.test(a.name)) return true; return false; };
   const detached = o.skeleton.bones.map((b) => {
     if (equipmentOnly) return isEquipment(b);
     for (let a = b; a?.isBone; a = a.parent) {
       if (equipmentBone(a.name)) return true; // first: "wheelchair" contains "hair"
       if (CLOTHING.test(a.name) || /weapon/i.test(a.name)) return false;
+      // headgear on the head is handled by splitHeadgear; a branch under a plain node (Haruna (Sportswear)'s
+      // Cap_Root, not a bone as nothing is skinned to it) would otherwise look like it hangs off the root
+      if (isHeadgearBone(a) && onHead(a)) return false;
       if (/^Bip001/i.test(a.name)) return false;
     }
     return true;
   });
   if (!detached.some(Boolean)) return null;
   const g = o.geometry, si = g.attributes.skinIndex, sw = g.attributes.skinWeight;
-  const onDetached = new Uint8Array(si.count);
+  const onDetached = new Uint8Array(si.count), touches = new Uint8Array(si.count);
   for (let i = 0; i < si.count; i++) {
     let w = 0;
     for (let c = 0; c < si.itemSize; c++) if (detached[si.getComponent(i, c)]) w += sw.getComponent(i, c);
     onDetached[i] = w > 0.999 ? 1 : 0;
+    touches[i] = w > 0.001 ? 1 : 0;
   }
   const index = g.index ? Array.from(g.index.array) : Array.from({ length: si.count }, (_, i) => i);
+  // Where an accessory meets the body its vertices are blended with body bones (Hare (Camping)'s backpack
+  // straps over her shoulders), so they'd stay behind. Take whole pieces of geometry (islands, joined across
+  // UV seams) that are mostly on accessory bones.
+  if (!equipmentOnly) growToIslands(index, g.attributes.position, onDetached, wholePieces ? touches : null);
   const keep = [], take = [];
   for (let t = 0; t + 2 < index.length; t += 3) {
     const tri = [index[t], index[t + 1], index[t + 2]];
@@ -1479,6 +1729,35 @@ function splitAccessories(o, equipmentOnly = false, extra = null) {
     o.userData.accessory = true;
     return o;
   }
+  const mesh = splitOff(o, take, keep, "_accessory");
+  mesh.userData.accessory = true;
+  return mesh;
+}
+// Marks every vertex of an island (triangles joined by shared vertices or by identical positions, i.e. across
+// UV seams) when at least half its vertices are marked, or, given `touch`, when any vertex is touched.
+function growToIslands(index, pos, mark, touch = null) {
+  const n = pos.count, parent = new Int32Array(n).map((_, i) => i);
+  const find = (x) => { while (parent[x] !== x) x = parent[x] = parent[parent[x]]; return x; };
+  const join = (a, b) => { a = find(a); b = find(b); if (a !== b) parent[a] = b; };
+  for (let t = 0; t + 2 < index.length; t += 3) { join(index[t], index[t + 1]); join(index[t + 1], index[t + 2]); }
+  const at = new Map();
+  for (let i = 0; i < n; i++) {
+    const k = `${pos.getX(i).toFixed(5)},${pos.getY(i).toFixed(5)},${pos.getZ(i).toFixed(5)}`;
+    if (at.has(k)) join(i, at.get(k)); else at.set(k, i);
+  }
+  const total = new Map(), marked = new Map(), touched = new Set();
+  for (let i = 0; i < n; i++) {
+    const r = find(i);
+    total.set(r, (total.get(r) ?? 0) + 1);
+    if (mark[i]) marked.set(r, (marked.get(r) ?? 0) + 1);
+    if (touch?.[i]) touched.add(r);
+  }
+  for (let i = 0; i < n; i++) { const r = find(i); if ((marked.get(r) ?? 0) * 2 >= total.get(r) || touched.has(r)) mark[i] = 1; }
+}
+// A new skinned mesh drawing the triangles `take` of o (o keeps `keep`), on the same skeleton. It shares the
+// morph weights, so clips that switch the source mesh off (weight 1 = collapsed) switch this too.
+function splitOff(o, take, keep, suffix) {
+  const g = o.geometry;
   const part = new THREE.BufferGeometry();
   for (const [k, v] of Object.entries(g.attributes)) part.setAttribute(k, v);
   part.morphAttributes = g.morphAttributes;
@@ -1486,15 +1765,78 @@ function splitAccessories(o, equipmentOnly = false, extra = null) {
   part.setIndex(take);
   g.setIndex(keep);
   const mesh = new THREE.SkinnedMesh(part, o.material);
-  mesh.name = o.name + "_accessory";
+  mesh.name = o.name + suffix;
   mesh.bind(o.skeleton, o.bindMatrix);
   mesh.bindMode = o.bindMode;
   mesh.position.copy(o.position); mesh.quaternion.copy(o.quaternion); mesh.scale.copy(o.scale);
-  // share the morph weights, so clips that switch the source mesh off (weight 1 = collapsed) switch this too
   if (o.morphTargetInfluences) { mesh.morphTargetInfluences = o.morphTargetInfluences; mesh.morphTargetDictionary = o.morphTargetDictionary; }
-  mesh.userData.accessory = true;
   mesh.userData.source = o;
   o.parent.add(mesh);
+  return mesh;
+}
+
+// Headgear (the Headgear selector): hats, helmets, masks, glasses, goggles, headphones worn on the head. In the game
+// files each is a separate piece of geometry rigged to its own bone under the head (bone_hat, bone_Mask,
+// bone_glasses, bone_chinstrap, ...), usually inside the body mesh. A piece is cut out when its vertices largely
+// follow those bones; pieces blended into hair or clothes (hoods, Atsuko's hat, Konoka's chin mask) stay.
+// Some bones are misspelled in the game files: galasses (Kisaki (Swimsuit)), galsses (Ayane), Sunglas (Hoshino
+// (Swimsuit)).
+const HEADGEAR_WORD = /^(?:mask|helmet|hat|cap|suncap|ushanka|goggles?|swimminggoggle|glass(?:es)?|galasses|galsses|sunglass(?:es)?|sunglas|headglass|hmd|headphones?|headset|earmuffs?|visor|chinstrap)$/;
+// headgear that stays: hats whose removal leaves a hole in the head (the scalp isn't modelled under them) or
+// cut-off hair, and pieces only partly separate (most of Aoba's cap and Konoka's mask are blended into the hair)
+const HEADGEAR_KEEP = {
+  "Aoba": /cap/i,
+  "Iroha": /hat/i,
+  "Konoka": /mask/i,
+  "Makoto": /hat/i,
+  "Saki (Swimsuit)": /hat/i,
+  "Saori": /head_hat/i, // her mask still comes off
+  "Serina (Christmas)": /hat/i,
+};
+function isHeadgearBone(b) {
+  return b.name.toLowerCase().split(/[_\s\d.]+/).some((w) => HEADGEAR_WORD.test(w));
+}
+function splitHeadgear(o, keepBones = null, wholeOnly = false) {
+  if (!o.isSkinnedMesh || !o.geometry.attributes.skinIndex) return null;
+  const sel = o.skeleton.bones.map((b) => {
+    let hg = false;
+    // not only bones: a branch's top node is a plain node when no mesh is skinned to it (Eimi (Battle)'s
+    // bone_headglass_root)
+    for (let a = b; a; a = a.parent) {
+      if (isHeadgearBone(a) && !keepBones?.test(a.name)) hg = true;
+      if (/^Bip001_Head$/i.test(a.name)) return hg; // worn on the head
+    }
+    return false;
+  });
+  if (!sel.some(Boolean)) return null;
+  const g = o.geometry, si = g.attributes.skinIndex, sw = g.attributes.skinWeight, pos = g.attributes.position, n = si.count;
+  const w = new Float32Array(n);
+  for (let i = 0; i < n; i++) for (let c = 0; c < si.itemSize; c++) if (sel[si.getComponent(i, c)]) w[i] += sw.getComponent(i, c);
+  // connected pieces: vertices joined by triangles, or at the same spot (UV seams split vertices)
+  const up = Int32Array.from({ length: n }, (_, i) => i);
+  const find = (x) => { while (up[x] !== x) { up[x] = up[up[x]]; x = up[x]; } return x; };
+  const join = (a, b) => { a = find(a); b = find(b); if (a !== b) up[a] = b; };
+  const at = new Map();
+  for (let i = 0; i < n; i++) {
+    const k = `${Math.round(pos.getX(i) * 1e5)},${Math.round(pos.getY(i) * 1e5)},${Math.round(pos.getZ(i) * 1e5)}`;
+    const j = at.get(k);
+    if (j === undefined) at.set(k, i); else join(i, j);
+  }
+  const index = g.index ? g.index.array : Uint32Array.from({ length: n }, (_, i) => i);
+  for (let t = 0; t + 2 < index.length; t += 3) { join(index[t], index[t + 1]); join(index[t], index[t + 2]); }
+  const sum = new Map(), cnt = new Map();
+  for (const v of index) { const r = find(v); sum.set(r, (sum.get(r) ?? 0) + w[v]); cnt.set(r, (cnt.get(r) ?? 0) + 1); }
+  const keep = [], take = [];
+  for (let t = 0; t + 2 < index.length; t += 3) {
+    const r = find(index[t]);
+    // 0.35, not 0.5: straps and frames are often blended half into the head (Eimi (Swimsuit)'s goggle strap,
+    // Saori's and Meru's mask edges)
+    (sum.get(r) / cnt.get(r) >= 0.35 ? take : keep).push(index[t], index[t + 1], index[t + 2]);
+  }
+  if (!take.length || (wholeOnly && keep.length)) return null;
+  if (!keep.length) { o.userData.headgear = true; return o; } // a separate mesh (Karin (Bunny Girl)'s glasses)
+  const mesh = splitOff(o, take, keep, "_headgear");
+  mesh.userData.headgear = true;
   return mesh;
 }
 const clipNodes = new WeakMap();
@@ -1512,6 +1854,7 @@ function applyOptionalProps() {
   if (!d) return;
   propsFor(d, model, swap, propsMode(), action?.getClip());
   syncBorrowedWeapons();
+  applyHeadgear();
 }
 // d = the puppet playing the clip, model = the one shown (the same without a swap)
 function propsFor(d, model, swap, mode, clip) {
@@ -1957,6 +2300,7 @@ function unbindSwap(model, swap) {
   setActorOffstage(swap.exit, false);
   for (const [mesh, weight] of model.switchDefaults) mesh.morphTargetInfluences[0] = weight;
   for (const { obj, parent } of swap.donor.haloRoots) if (obj.parent !== parent) parent.add(obj);
+  headgearFor(model, swap, "model");
   if (swap.idleClip) { model.mixer.uncacheAction(swap.idleClip); model.mixer.uncacheClip(swap.idleClip); }
   for (const { mesh } of swap.mouths) {
     mesh.removeFromParent();
@@ -2041,7 +2385,7 @@ async function parseModel(entry, signal, progress) {
     const extra = byName.get(name);
     if (!extra) continue;
     try {
-      $("loading-text").textContent = `正在加载额外动画（${label}）…`;
+      $("loading-text").textContent = t("loading.extraAnims", { label });
       const eb = await download(extra, null, signal);
       const eg = await new GLTFLoader().parseAsync(stripGlb(eb), "");
       const nodes = new Map();
@@ -2166,10 +2510,15 @@ async function load(modelEntry, motionEntry, wantAnim) {
   current = modelEntry;
   motionSrc = motionEntry;
   setPickMode(pickMode);
-  const progress = (label) => (got, total) => {
+  const progressModel = (label) => (got, total) => {
     if (token !== loadToken) return;
     $("bar-fill").style.width = `${Math.min(100, (got / total) * 100)}%`;
-    $("loading-text").textContent = `正在下载 ${label}… ${fmtMB(got)} / ${fmtMB(total)}`;
+    $("loading-text").textContent = t("loading.downloadingProgress", { label, got: fmtMB(got), total: fmtMB(total) });
+  };
+  const progressMotion = (name) => (got, total) => {
+    if (token !== loadToken) return;
+    $("bar-fill").style.width = `${Math.min(100, (got / total) * 100)}%`;
+    $("loading-text").textContent = t("loading.downloadingMotionsProgress", { name, got: fmtMB(got), total: fmtMB(total) });
   };
   const begin = (text) => {
     $("bar-fill").style.width = "0";
@@ -2179,14 +2528,14 @@ async function load(modelEntry, motionEntry, wantAnim) {
   try {
     let newModel = null, newDonor = null;
     if (model?.entry !== modelEntry) {
-      begin(`${cached.has(modelEntry.name) ? "正在加载" : "正在下载"} ${title(modelEntry)}…`);
-      newModel = makePuppet(await parseModel(modelEntry, signal, progress(title(modelEntry))), modelEntry);
+      begin(cached.has(modelEntry.name) ? t("loading.model", { name: title(modelEntry) }) : t("loading.downloading", { name: title(modelEntry) }));
+      newModel = makePuppet(await parseModel(modelEntry, signal, progressModel(title(modelEntry))), modelEntry);
       if (token !== loadToken) return disposePuppet(newModel);
     }
     const keepDonor = motionEntry && swap?.donor.entry === motionEntry;
     if (motionEntry && !keepDonor) {
-      begin(`${cached.has(motionEntry.name) ? "正在加载" : "正在下载"} ${title(motionEntry)} 的动作…`);
-      newDonor = makePuppet(await parseModel(motionEntry, signal, progress(`来自 ${title(motionEntry)} 的动作`)), motionEntry);
+      begin(cached.has(motionEntry.name) ? t("loading.motionsFrom", { name: title(motionEntry) }) : t("loading.downloadingMotionsFrom", { name: title(motionEntry) }));
+      newDonor = makePuppet(await parseModel(motionEntry, signal, progressMotion(title(motionEntry))), motionEntry);
       if (token !== loadToken) { disposePuppet(newModel); disposePuppet(newDonor); return; }
     }
 
@@ -2205,6 +2554,7 @@ async function load(modelEntry, motionEntry, wantAnim) {
     $("controls").classList.remove("hidden");
     setupMouthMenu();
     syncHaloOptions();
+    syncHeadgearOptions();
     applyLook();
     // 换了学生，之前借来的武器已经从旧骨架上拆掉了，重新按当前选择搬一次
     gunWeaponCache = { model: null, list: [] };
@@ -2223,7 +2573,7 @@ async function load(modelEntry, motionEntry, wantAnim) {
   } catch (e) {
     if (token !== loadToken || e.name === "AbortError") return;
     console.error(e);
-    $("error").textContent = `加载失败：${e.message}。请检查网络连接后重试。`;
+    $("error").textContent = t("error.load", { err: e.message });
     show("error");
   }
 }
@@ -2232,7 +2582,7 @@ function setClips(wantAnim) {
   const clips = driver().clips;
   const sel = $("anim");
   sel.replaceChildren(...clips.map((c) => new Option(zhClip(c.name, furnitureZh), c.name)));
-  if (!clips.length) sel.append(new Option("没有动画", ""));
+  if (!clips.length) sel.append(new Option(t("controls.noAnimations"), ""));
   sel.disabled = !clips.length;
   const pick = [wantAnim, "Cafe_Idle", "Normal_Idle", "Formation_Idle"].find((n) => n && clips.some((c) => c.name === n));
   playClip(pick ?? clips[0]?.name);
@@ -2246,7 +2596,7 @@ function setClips(wantAnim) {
 
 function setupMouthMenu() {
   const codes = swap?.mouths.length ? swap.mouths.map((m) => m.code) : [...model.mouths.keys()];
-  $("mouth").replaceChildren(new Option("跟随动画", ""), ...codes.map((c) => new Option(c.replace("_Flipped", "（翻转）"), c)));
+  $("mouth").replaceChildren(new Option(t("mouth.animated"), ""), ...codes.map((c) => new Option(c.replace("_Flipped", ` (${t("mouth.flipped")})`), c)));
   $("mouth").disabled = !codes.length;
   $("mouth").value = "";
 }
@@ -2259,12 +2609,12 @@ function updateChips() {
     $(id).querySelector("b").textContent = text;
   };
   setChip("chip-model", current, title(current) ?? "—");
-  setChip("chip-motion", motionSrc ?? current, motionSrc ? title(motionSrc) : "自身动作");
+  setChip("chip-motion", motionSrc ?? current, motionSrc ? title(motionSrc) : t("controls.ownMotions"));
   $("reset-motion").classList.toggle("hidden", !motionSrc);
   $("swap-pair").disabled = !motionSrc;
   const fixed = OWN_RIG.has(current?.name);
   $("chip-motion").disabled = $("tab-motion").disabled = fixed;
-  $("chip-motion").title = fixed ? `${title(current)} can't swap motions with anyone` : "Change motion source";
+  $("chip-motion").title = fixed ? t("list.cantSwap", { name: title(current) }) : t("controls.changeMotion");
 }
 
 function syncMxUi() {
@@ -2296,6 +2646,7 @@ function applyLook() {
   hideCollapsedOutlines(model);
   if (swap) hideCollapsedOutlines(swap.donor);
   for (const p of cafeLook().puppets) hideCollapsedOutlines(p);
+  applyEnvLook();
   applyHalo();
 }
 
@@ -2589,10 +2940,94 @@ function haloFor(model, swap, mode) {
   }
   for (const h of swap.donor.haloMeshes) h.visible = borrowed && h.parent !== null && isUnder(h, model.root);
 }
+// Headgear (hats, masks, glasses, ...; see splitHeadgear): the model's own, the motion student's, or none.
+// Borrowed headgear is the motion student's own mesh, rebound to a skeleton of its own: the headgear bones
+// move onto the model's head (keeping their head-relative offset and animation, like a borrowed halo), and the
+// few vertices also weighted to the head or hair follow the model's bones of the same name (else its head).
+function applyHeadgear() { if (model) headgearFor(model, swap, $("headgear").value); }
+function headgearFor(model, swap, mode) {
+  const borrowed = !!(swap && mode === "motion" && model.head);
+  for (const o of model.headgear) o.visible = (mode === "model" || (mode === "motion" && !borrowed)) && !o.userData.switchHidden;
+  if (!swap) return;
+  const donor = swap.donor;
+  if (borrowed && !swap.headgear) swap.headgear = borrowHeadgear(model, donor);
+  for (const r of donor.headgearRoots) {
+    const fit = swap.headgear?.fits.get(r);
+    if (fit) { if (borrowed) model.head.add(fit); else fit.removeFromParent(); }
+    const target = borrowed && fit ? fit : r.parent;
+    if (r.obj.parent !== target) target.add(r.obj);
+  }
+  for (const { mesh, own, lent } of swap.headgear?.parts ?? []) {
+    for (const o of [mesh, ...mesh.children.filter((c) => c.userData.isOutline)]) o.bind(borrowed ? lent : own, o.bindMatrix);
+    mesh.visible = borrowed && !mesh.userData.switchHidden;
+  }
+}
+// Size of the head with its hair, at rest: the part above the head bone (long hair hanging lower is left out),
+// as its width, depth and height. Borrowed headgear is scaled by the ratio, so a hat sits on bigger hair. The
+// height is where most of the hair ends (a percentile), so an ahoge, ears or horns don't count.
+function headSize(head, meshes) {
+  const inHead = (b) => { for (let a = b; a; a = a.parent) { if (a === head) return true; if (isHeadgearBone(a)) return false; } return false; };
+  const y0 = head.getWorldPosition(new THREE.Vector3()).y, box = new THREE.Box3(), v = new THREE.Vector3(), ys = [];
+  for (const o of meshes) {
+    const g = o.geometry, si = g.attributes.skinIndex, sw = g.attributes.skinWeight;
+    if (!si) continue;
+    const sel = o.skeleton.bones.map(inHead), used = drawnVertices(g), count = used ? used.length : si.count;
+    const stride = Math.max(1, Math.floor(count / 4000));
+    for (let k = 0; k < count; k += stride) {
+      const i = used ? used[k] : k;
+      let w = 0;
+      for (let c = 0; c < si.itemSize; c++) if (sel[si.getComponent(i, c)]) w += sw.getComponent(i, c);
+      if (w < 0.5) continue;
+      v.fromBufferAttribute(g.attributes.position, i);
+      o.applyBoneTransform(i, v); // rest pose == bind pose at load time
+      v.applyMatrix4(o.matrixWorld);
+      if (v.y >= y0) { box.expandByPoint(v); ys.push(v.y - y0); }
+    }
+  }
+  if (box.isEmpty()) return null;
+  const size = box.getSize(new THREE.Vector3());
+  ys.sort((a, b) => a - b);
+  size.y = ys[Math.floor(ys.length * 0.9)];
+  return size;
+}
+function borrowHeadgear(model, donor) {
+  const carried = new Set();
+  for (const { obj } of donor.headgearRoots) obj.traverse((b) => carried.add(b));
+  const parts = donor.headgear.map((mesh) => {
+    const own = mesh.skeleton;
+    const bones = own.bones.map((b) => (carried.has(b) ? b : model.bones.get(b.name) ?? model.head));
+    return { mesh, own, lent: new THREE.Skeleton(bones, own.boneInverses.map((m) => m.clone())) };
+  });
+  // each headgear branch hangs off a node on the model's head, scaled to its head size; a hat (a piece in the
+  // top part of the head) is also raised or lowered to the top of the model's hair
+  const a = model.headSize, b = donor.headSize;
+  let scale = 1;
+  if (a && b) {
+    const r = (k) => (b[k] > 1e-4 ? a[k] / b[k] : 1);
+    scale = THREE.MathUtils.clamp((r("x") + r("y") + r("z")) / 3, 0.75, 1.5);
+  }
+  const rest = model.rest.get(model.head);
+  const fits = new Map(donor.headgearRoots.map((r) => {
+    const fit = new THREE.Object3D();
+    fit.name = "borrowed_headgear";
+    fit.scale.setScalar(scale);
+    if (a && b && r.height > 0.6 * b.y) {
+      const lift = new THREE.Vector3(0, a.y - b.y * scale, 0); // world up, into the head's rest space
+      fit.position.copy(lift.applyQuaternion(rest.wq.clone().invert())).divideScalar(new THREE.Vector3().setFromMatrixScale(rest.w).x || 1);
+    }
+    return [r, fit];
+  }));
+  return { parts, fits };
+}
+function syncHeadgearOptions() {
+  const opt = $("headgear").querySelector('option[value="motion"]');
+  opt.disabled = !swap;
+  opt.textContent = swap ? t("headgear.from", { name: title(swap.donor.entry) }) : t("headgear.motion");
+}
 function syncHaloOptions() {
   const opt = $("halo").querySelector('option[value="motion"]');
   opt.disabled = !swap;
-  opt.textContent = swap ? `来自 ${title(swap.donor.entry)}` : "来自动作";
+  opt.textContent = swap ? t("halo.from", { name: title(swap.donor.entry) }) : t("halo.motion");
 }
 
 // Mouth shapes are separate quads collapsed by a morph weight: 1 = hidden, 0 = shown.
@@ -2692,15 +3127,32 @@ function forShownPoints(fn, perMesh = 1500, withScene = false) {
     root.traverse((o) => {
       if (!o.isMesh || o.userData.isOutline || !o.layers.test(camera.layers) || !shown(o)) return;
       if (o.morphTargetInfluences?.length === 1 && o.morphTargetInfluences[0] > 0.999) return; // collapsed mouth
-      const pos = o.geometry.attributes.position;
-      const stride = Math.max(1, Math.floor(pos.count / perMesh));
-      for (let i = 0; i < pos.count; i += stride) {
+      const pos = o.geometry.attributes.position, used = drawnVertices(o.geometry), count = used ? used.length : pos.count;
+      const stride = Math.max(1, Math.floor(count / perMesh));
+      for (let k = 0; k < count; k += stride) {
+        const i = used ? used[k] : k;
         v.fromBufferAttribute(pos, i);
         if (o.isSkinnedMesh) o.applyBoneTransform(i, v);
         fn(v.applyMatrix4(o.matrixWorld));
       }
     });
   }
+}
+// The vertices a mesh's triangles use. Parts split off a mesh (accessories, headgear) share its vertex buffer, so
+// the whole buffer would also count the rest of the body (or, for borrowed headgear, the other student's body).
+const drawnCache = new WeakMap();
+function drawnVertices(g) {
+  if (!g.index) return null;
+  let used = drawnCache.get(g);
+  if (!used || used.version !== g.index.version || used.source !== g.index) {
+    const seen = new Uint8Array(g.attributes.position.count);
+    for (const i of g.index.array) seen[i] = 1;
+    const list = [];
+    for (let i = 0; i < seen.length; i++) if (seen[i]) list.push(i);
+    used = { list: Uint32Array.from(list), version: g.index.version, source: g.index };
+    drawnCache.set(g, used);
+  }
+  return used.list;
 }
 // Bounding box of everything currently shown.
 function shownBox(box = new THREE.Box3()) {
@@ -2916,9 +3368,10 @@ function framePosedModel(moveCamera, steady) {
   const frameRoots = [model.root, ...cafeLook().puppets.map((p) => p.root).filter((r) => r.visible)];
   for (const fr of frameRoots) fr.traverse((o) => {
     if (!o.isMesh || o.userData.isOutline || !o.visible || model.props.includes(o)) return;
-    const pos = o.geometry.attributes.position;
-    const stride = Math.max(1, Math.floor(pos.count / 2000));
-    for (let i = 0; i < pos.count; i += stride) {
+    const pos = o.geometry.attributes.position, used = drawnVertices(o.geometry), count = used ? used.length : pos.count;
+    const stride = Math.max(1, Math.floor(count / 2000));
+    for (let k = 0; k < count; k += stride) {
+      const i = used ? used[k] : k;
       v.fromBufferAttribute(pos, i);
       if (o.isSkinnedMesh) o.applyBoneTransform(i, v);
       box.expandByPoint(v.applyMatrix4(o.matrixWorld));
@@ -2938,7 +3391,7 @@ function framePosedModel(moveCamera, steady) {
     controls.target.copy(center);
     camera.position.set(center.x, center.y + h * 0.05, center.z + dist);
     camera.near = dist / 100;
-    camera.far = dist * 20;
+    camera.far = Math.max(dist * 20, envReach());
     camera.updateProjectionMatrix();
     controls.update();
     lastFraming = { target: controls.target.clone(), position: camera.position.clone(), dist };
@@ -2957,7 +3410,7 @@ function framePosedModel(moveCamera, steady) {
 // ---------- controls ----------
 function syncPlayButton() {
   $("play").textContent = playing ? "❚❚" : "▶";
-  $("play").setAttribute("aria-label", playing ? "暂停" : "播放");
+  $("play").setAttribute("aria-label", playing ? t("controls.pauseAria") : t("controls.playAria"));
 }
 function togglePlay() {
   if (!action) return;
@@ -3019,6 +3472,10 @@ $("anim").addEventListener("change", (e) => playClip(e.target.value));
 $("mouth").addEventListener("change", () => step(0));
 $("loop").addEventListener("change", () => action && playClip(action.getClip().name));
 for (const id of ["shader", "outline", "halo"]) $(id).addEventListener("change", applyLook);
+$("headgear").addEventListener("change", (e) => {
+  try { localStorage.setItem(HEADGEAR_KEY, e.target.value); } catch {}
+  applyHeadgear();
+});
 $("shader").addEventListener("change", (e) => {
   try { localStorage.setItem(SHADER_KEY, e.target.value); } catch {}
 });
@@ -3062,6 +3519,7 @@ for (const [id, key] of [
   $(id).addEventListener("input", (e) => { mxState[key] = Number(e.target.value); applyMxState(true); });
 }
 const setMxPanel = (open) => {
+  if (open) setBgPanel(false); // they share the corner
   $("mx-panel").classList.toggle("hidden", !open);
   $("mx-tune-btn").setAttribute("aria-expanded", String(open));
 };
@@ -3082,16 +3540,290 @@ $("props").addEventListener("change", (e) => {
   step(0);
   if (cafe?.furn && cafe.furn.p.root.visible !== hadFurniture) frameModel(false); // refit the ground, leave the camera
 });
+// ---------- background: colour, or an image from the viewer's own library ----------
+// Photos are drawn by a screen-filling backdrop quad (fitted to each viewport); photospheres and skyboxes are
+// scene.background, so they turn with the camera. The colour stays underneath: it shows in preview tiles, around a
+// "whole image" photo, and whenever no image is picked.
+const bgColour = scene.background; // the THREE.Color the colour picker edits
+const backdrop = makePhotoBackdrop();
+scene.add(backdrop.quad);
+const BG_PICK_KEY = "ba-viewer-bg-pick";
+let bgItems = [];            // the library, oldest first
+let bgPicked = null;         // the item shown, or null for the colour
+let bgTexture = null;        // its texture
+let bgToken = 0;
+const bgSession = !("indexedDB" in window); // nothing to remember items in: they last until reload
 function setBackground(value, save = true) {
   $("bg").value = value;
-  scene.background.set(value);
+  bgColour.set(value);
+  backdrop.uniforms.uColor.value.set(value);
   try {
     if (save && value !== BG_DEFAULT) localStorage.setItem(BG_KEY, value);
     else localStorage.removeItem(BG_KEY);
   } catch {}
+  syncBgButton();
 }
-$("bg").addEventListener("input", (e) => setBackground(e.target.value));
-$("bg-reset").addEventListener("click", () => setBackground(BG_DEFAULT, false));
+backdrop.uniforms.uColor.value.set($("bg").value);
+// what's drawn: the picked item's texture with its settings, or the colour
+function applyBackground() {
+  const it = bgPicked, st = { ...BG_DEFAULTS, ...(it?.settings ?? {}) };
+  const photo = !!(it && bgTexture && it.kind === "photo");
+  const env = !!(it && bgTexture && it.kind !== "photo");
+  backdrop.quad.visible = photo;
+  if (photo) {
+    backdrop.uniforms.uMap.value = bgTexture;
+    backdrop.uniforms.uImgAspect.value = bgTexture.userData.aspect || 1;
+    backdrop.uniforms.uContain.value = st.fit === "contain" ? 1 : 0;
+    backdrop.uniforms.uIntensity.value = st.brightness;
+    backdrop.uniforms.uBias.value = st.blur * 8;
+  }
+  scene.background = env ? bgTexture : bgColour;
+  scene.backgroundIntensity = env ? st.brightness : 1;
+  scene.backgroundBlurriness = env ? st.blur : 0;
+  scene.backgroundRotation.set(0, env ? THREE.MathUtils.degToRad(st.rotation) : 0, 0);
+  syncBgButton();
+}
+async function pickBackground(item, save = true) {
+  const token = ++bgToken;
+  bgMessage("");
+  if (save) try { item ? localStorage.setItem(BG_PICK_KEY, item.id) : localStorage.removeItem(BG_PICK_KEY); } catch {}
+  let tex = null;
+  if (item) {
+    try {
+      const built = await buildTexture(item, Math.min(renderer.capabilities.maxTextureSize, 8192));
+      tex = built.texture;
+      tex.userData.aspect = built.aspect;
+    } catch (e) {
+      console.error(e);
+      if (token === bgToken) bgMessage(t("bg.loadFailed", { name: item.name }));
+      item = null;
+    }
+  }
+  if (token !== bgToken) { tex?.dispose(); return; }
+  const old = bgTexture;
+  bgPicked = item;
+  bgTexture = tex;
+  applyBackground();
+  old?.dispose();
+  renderBgPanel();
+}
+function bgMessage(text) {
+  $("bg-msg").textContent = text;
+  $("bg-msg").classList.toggle("hidden", !text);
+}
+function syncBgButton() {
+  const sw = $("bg-swatch");
+  sw.style.background = $("bg").value;
+  const thumb = bgPicked && bgThumbUrl(bgPicked);
+  sw.style.backgroundImage = thumb ? `url("${thumb}")` : "";
+}
+const bgThumbUrls = new Map(); // item id -> object URL of its thumbnail
+function bgThumbUrl(item) {
+  if (!item.thumb) return null;
+  if (!bgThumbUrls.has(item.id)) bgThumbUrls.set(item.id, URL.createObjectURL(item.thumb));
+  return bgThumbUrls.get(item.id);
+}
+function renderBgPanel() {
+  const grid = $("bg-grid");
+  grid.replaceChildren();
+  const tile = (label, selected, onPick, extra) => {
+    const b = document.createElement("div");
+    b.className = "bg-tile";
+    b.setAttribute("role", "option");
+    b.setAttribute("aria-selected", String(selected));
+    b.tabIndex = 0;
+    b.title = label;
+    b.addEventListener("click", onPick);
+    b.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onPick(); } });
+    extra(b);
+    grid.append(b);
+  };
+  tile(t("bg.colour"), !bgPicked, () => pickBackground(null), (b) => {
+    b.classList.add("bg-tile-colour");
+    b.style.background = $("bg").value;
+  });
+  for (const it of bgItems.filter((x) => x.kind !== "scene")) {
+    tile(it.name, bgPicked?.id === it.id, () => bgPicked?.id !== it.id && pickBackground(it), (b) => {
+      const url = bgThumbUrl(it);
+      if (url) b.style.backgroundImage = `url("${url}")`;
+      const badge = document.createElement("span");
+      badge.className = "bg-badge";
+      badge.textContent = t(`bg.kind.${it.kind}.short`);
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "bg-del";
+      del.textContent = "✕";
+      del.title = del.ariaLabel = t("bg.remove", { name: it.name });
+      del.addEventListener("click", (e) => { e.stopPropagation(); removeBackground(it); });
+      b.append(badge, del);
+    });
+  }
+  // settings of the picked image
+  const it = bgPicked, st = { ...BG_DEFAULTS, ...(it?.settings ?? {}) };
+  $("bg-settings").classList.toggle("hidden", !it);
+  if (it) {
+    $("bg-kind").value = it.kind;
+    // a single image can be read as a photo, a photosphere or a cross skybox; six faces only as a skybox
+    for (const op of $("bg-kind").options) op.disabled = it.files.length === 6 && op.value !== "skybox";
+    $("bg-fit-row").classList.toggle("hidden", it.kind !== "photo");
+    $("bg-rot-row").classList.toggle("hidden", it.kind === "photo");
+    $("bg-fit").value = st.fit;
+    $("bg-rot").value = st.rotation;
+    $("bg-bright").value = st.brightness;
+    $("bg-blur").value = st.blur;
+  }
+  syncBgLabels();
+  renderBgRecent();
+}
+function syncBgLabels() {
+  $("bg-rot-val").textContent = `${Math.round($("bg-rot").value)}°`;
+  $("bg-bright-val").textContent = `${Math.round($("bg-bright").value * 100)}%`;
+  $("bg-blur-val").textContent = Number($("bg-blur").value).toFixed(2);
+}
+async function persistBg(item) {
+  if (bgSession) return true;
+  try { await saveItem(item); return true; }
+  catch (e) {
+    console.warn("[backgrounds] couldn't save:", e);
+    bgMessage(t(e?.name === "QuotaExceededError" ? "bg.quota" : "bg.saveFailed"));
+    return false;
+  }
+}
+// adds files from the file picker or a drop: six named faces become one skybox, anything else one item per image
+async function addBackgroundFiles(fileList) {
+  const scenes = [...fileList].filter(isGlb);
+  if (scenes.length) await addEnvFiles(scenes);
+  const files = [...fileList].filter((f) => f.type.startsWith("image/"));
+  if (!files.length) return;
+  const faces = sixFaces(files);
+  const groups = faces ? [faces] : files.map((f) => [f]);
+  if (bgItems.length + groups.length > BG_MAX_ITEMS) { bgMessage(t("bg.full", { n: BG_MAX_ITEMS })); return; }
+  let last = null;
+  for (const g of groups) {
+    try {
+      const kind = faces ? "skybox" : (await analyse(g[0])).kind;
+      const item = {
+        id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+        name: faces ? g[0].name.replace(/[_\-. ]*(px|posx|pos_x|right|rt)?\.[^.]+$/i, "") || "Skybox" : g[0].name.replace(/\.[^.]+$/, ""),
+        kind, files: g.map((f) => new Blob([f], { type: f.type })), thumb: await makeThumb(faces ? g[4] : g[0]),
+        settings: { ...BG_DEFAULTS }, added: Date.now(),
+      };
+      if (!(await persistBg(item))) break;
+      bgItems.push(item);
+      last = item;
+    } catch (e) {
+      console.error(e);
+      bgMessage(t("bg.loadFailed", { name: g[0].name }));
+    }
+  }
+  renderBgPanel();
+  if (last) await pickBackground(last);
+}
+async function removeBackground(item) {
+  await deleteItem(item.id);
+  bgItems = bgItems.filter((x) => x !== item);
+  const url = bgThumbUrls.get(item.id);
+  if (url) { URL.revokeObjectURL(url); bgThumbUrls.delete(item.id); }
+  if (bgPicked?.id === item.id) await pickBackground(null);
+  else renderBgPanel();
+}
+// a setting of the picked image changed: show it now, save it shortly after
+let bgSaveTimer = 0;
+function setBgSetting(key, value) {
+  if (!bgPicked) return;
+  bgPicked.settings = { ...BG_DEFAULTS, ...bgPicked.settings, [key]: value };
+  applyBackground();
+  syncBgLabels();
+  clearTimeout(bgSaveTimer);
+  const it = bgPicked;
+  bgSaveTimer = setTimeout(() => persistBg(it), 300);
+}
+// recent colours: the last few picked, newest first (the native picker keeps no history in most browsers)
+const BG_RECENT_KEY = "ba-viewer-bg-recent", BG_RECENT_MAX = 8;
+let bgRecent = [];
+try {
+  const saved = JSON.parse(localStorage.getItem(BG_RECENT_KEY) || "[]");
+  if (Array.isArray(saved)) bgRecent = saved.filter((c) => /^#[0-9a-f]{6}$/i.test(c)).slice(0, BG_RECENT_MAX);
+} catch {}
+function rememberColour(value) {
+  value = value.toLowerCase();
+  bgRecent = [value, ...bgRecent.filter((c) => c !== value)].slice(0, BG_RECENT_MAX);
+  try { localStorage.setItem(BG_RECENT_KEY, JSON.stringify(bgRecent)); } catch {}
+  renderBgRecent();
+}
+function renderBgRecent() {
+  const row = $("bg-recent");
+  row.replaceChildren(...bgRecent.map((c) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "bg-recent-swatch";
+    b.style.background = c;
+    b.title = b.ariaLabel = c;
+    b.setAttribute("aria-pressed", String(!bgPicked && c === $("bg").value.toLowerCase()));
+    // a recent colour is a colour background: it also leaves any picked image
+    b.addEventListener("click", () => {
+      setBackground(c);
+      rememberColour(c);
+      if (bgPicked) pickBackground(null);
+      else renderBgPanel();
+    });
+    return b;
+  }));
+  row.classList.toggle("hidden", !bgRecent.length);
+}
+$("bg").addEventListener("input", (e) => { setBackground(e.target.value); renderBgPanel(); });
+$("bg").addEventListener("change", (e) => rememberColour(e.target.value)); // the picker closed on a colour
+$("bg-reset").addEventListener("click", () => { setBackground(BG_DEFAULT, false); renderBgPanel(); });
+$("bg-fit").addEventListener("change", (e) => { setBgSetting("fit", e.target.value); });
+$("bg-rot").addEventListener("input", (e) => setBgSetting("rotation", Number(e.target.value)));
+$("bg-bright").addEventListener("input", (e) => setBgSetting("brightness", Number(e.target.value)));
+$("bg-blur").addEventListener("input", (e) => setBgSetting("blur", Number(e.target.value)));
+$("bg-kind").addEventListener("change", async (e) => {
+  const it = bgPicked;
+  if (!it) return;
+  it.kind = e.target.value;
+  persistBg(it);
+  await pickBackground(it);
+});
+function setBgPanel(open) {
+  if (open) setMxPanel(false);
+  $("bg-panel").classList.toggle("hidden", !open);
+  $("bg-btn").setAttribute("aria-expanded", String(open));
+  if (open) renderBgPanel();
+}
+$("bg-btn").addEventListener("click", () => setBgPanel($("bg-panel").classList.contains("hidden")));
+$("bg-close").addEventListener("click", () => setBgPanel(false));
+$("bg-add").addEventListener("click", () => $("bg-file").click());
+$("bg-file").addEventListener("change", async (e) => {
+  await addBackgroundFiles(e.target.files);
+  e.target.value = "";
+});
+// dropping images anywhere on the view adds them
+const hasFiles = (e) => [...(e.dataTransfer?.types ?? [])].includes("Files");
+$("stage").addEventListener("dragover", (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "copy";
+  $("stage").classList.add("bg-drop");
+});
+$("stage").addEventListener("dragleave", (e) => { if (!$("stage").contains(e.relatedTarget)) $("stage").classList.remove("bg-drop"); });
+$("stage").addEventListener("drop", (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  $("stage").classList.remove("bg-drop");
+  setBgPanel(true);
+  addBackgroundFiles(e.dataTransfer.files);
+});
+// restore the library and the last pick
+const bgLoaded = listItems().then((items) => {
+  bgItems = items;
+  let id = null;
+  try { id = localStorage.getItem(BG_PICK_KEY); } catch {}
+  const it = id && items.find((x) => x.id === id && x.kind !== "scene");
+  if (it) pickBackground(it, false);
+  else renderBgPanel();
+});
+syncBgButton();
 $("reset-cam").addEventListener("click", () => frameModel(true, true));
 // ---------- export ----------
 // Off-screen renderer used by export.js: poses the model at exact clip times and reads frames back at any
@@ -3119,7 +3851,7 @@ const exportRenderer = {
   begin({ width, height, transparent, shadow, fit = false, crop = false, padding = 0.08, times = [] }) {
     exporting = true;
     const saved = {
-      playing, time: action?.time, background: scene.background, ground: ground.visible, castShadow: sun.castShadow,
+      playing, time: action?.time, background: scene.background, backdrop: backdrop.quad.visible, env: envRoot.visible, envTime: env?.action?.time, ground: ground.visible, castShadow: sun.castShadow,
       uRes: outlineUniforms.uRes.value.clone(), uWidth: outlineUniforms.uWidth.value,
       clearColor: renderer.getClearColor(new THREE.Color()), clearAlpha: renderer.getClearAlpha(),
     };
@@ -3156,7 +3888,7 @@ const exportRenderer = {
     // keep outlines the same thickness relative to the image as on screen
     outlineUniforms.uRes.value.set(width, height);
     outlineUniforms.uWidth.value = saved.uWidth * lineScale;
-    if (transparent) { scene.background = null; renderer.setClearColor(0x000000, 0); }
+    if (transparent) { scene.background = null; backdrop.quad.visible = false; envRoot.visible = false; renderer.setClearColor(0x000000, 0); }
     ground.visible = sun.castShadow = shadow;
     this.state = {
       saved, rt, cam, width, height, transparent,
@@ -3169,6 +3901,7 @@ const exportRenderer = {
     const { rt, cam, width: w, height: h, transparent, buf, out } = this.state;
     if (action) { action.paused = false; action.enabled = true; action.time = t; }
     step(0);
+    if (env?.action) { env.action.time = t % (env.action.getClip().duration || 1); env.mixer.update(0); } // animated environments match the frame
     renderer.setRenderTarget(rt);
     renderer.clear();
     withSelectedMouth(() => renderer.render(scene, cam));
@@ -3194,6 +3927,9 @@ const exportRenderer = {
     const { saved, rt } = st;
     rt.dispose();
     scene.background = saved.background;
+    backdrop.quad.visible = saved.backdrop;
+    envRoot.visible = saved.env;
+    if (env?.action && saved.envTime != null) { env.action.time = saved.envTime; env.mixer.update(0); }
     ground.visible = saved.ground;
     sun.castShadow = saved.castShadow;
     renderer.setClearColor(saved.clearColor, saved.clearAlpha);
@@ -3241,17 +3977,19 @@ $("swap-pair").addEventListener("click", swapPair);
 
 // ---------- keyboard shortcuts ----------
 const shortcuts = $("shortcuts-dialog");
-// phones / touch-only: no keyboard, so drop the "(/)" hint from the search box
-const noKeyboard = matchMedia("(max-width: 720px), (hover: none) and (pointer: coarse)");
-const syncKeyHints = () => { $("search").placeholder = noKeyboard.matches ? "搜索学生" : "搜索学生 (/)"; };
-noKeyboard.addEventListener?.("change", syncKeyHints);
-syncKeyHints();
+
 const toggleShortcuts = () => (shortcuts.open ? shortcuts.close() : shortcuts.showModal());
 $("shortcuts-btn").addEventListener("click", toggleShortcuts);
 $("close-shortcuts").addEventListener("click", () => shortcuts.close());
 shortcuts.addEventListener("click", (e) => { if (e.target === shortcuts) shortcuts.close(); });
 addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (!langMenu.hidden && e.key === "Escape") {
+    e.preventDefault();
+    setLangMenuOpen(false);
+    langBtn.focus();
+    return;
+  }
   const tag = document.activeElement?.tagName;
   if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") {
     if (e.key === "Escape") document.activeElement.blur();
@@ -3273,6 +4011,7 @@ addEventListener("keydown", (e) => {
     t: cycleTheme,
     n: randomPick,
     p: () => setPreviewsOpen(!previewsOpen()),
+    b: () => $("bg-btn").click(),
     d: () => togglePerf(),
   }[k] ?? (model && {
     " ": togglePlay,
@@ -3313,6 +4052,7 @@ function updateHash() {
     if (picks.length) p.set("with", picks.join("|"));
   }
   else if (action) p.set("anim", action.getClip().name);
+  if (env?.key.startsWith("furn:")) p.set("env", env.key.slice(5)); // uploaded environments are local files
   history.replaceState(null, "", "#" + p.toString());
 }
 function fromHash() {
@@ -3326,6 +4066,8 @@ function fromHash() {
     const k = w.indexOf(":"), e = k > 0 && resolve(w.slice(k + 1));
     if (e) picks.set(w.slice(0, k), e);
   }
+  const ev = p.get("env");
+  if (ev && envWanted !== `furn:${ev}` && envReady) pickEnv(`furn:${ev}`);
   if (m && (m !== current || mo !== motionSrc)) load(m, mo, p.get("anim")).then(() => fu && fu !== cafe?.it.id && loadCafe(fu, picks));
   else if (fu && fu !== cafe?.it.id) loadCafe(fu, picks);
 }
@@ -3448,6 +4190,9 @@ async function fetchAsset(path, signal) {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const blob = await res.blob();
       if (blob.size < 12) throw new Error("内容不完整");
+      // 镜像站 404 时会回 HTML，别把它当 JSON 缓存下来
+      const head = new TextDecoder().decode(await blob.slice(0, 32).arrayBuffer()).trimStart();
+      if (!/^[{[]/.test(head)) throw new Error("不是 JSON");
       void cachePut(key, blob);
       return blob.arrayBuffer();
     } catch (e) {
@@ -3457,26 +4202,456 @@ async function fetchAsset(path, signal) {
   }
   throw lastErr ?? new Error(`HTTP ${path}`);
 }
+
+// ---------- 3D environment ----------
+// A scene the students stand in: one of the fork's furniture pieces (stages, pools, the Gehenna balcony…) or a GLB
+// from the viewer's own computer, kept in the background library (IndexedDB). It sits under the image background
+// (both can be used), shows the students' shadows (the ground plane, drawn over its floor), and is placed with scale,
+// rotation, offsets and height ("Snap to floor" puts the surface under the students at their feet). Game furniture
+// follows the shader and outline settings like interaction furniture; uploads keep their own materials, with a
+// neutral studio reflection so metal doesn't go black (on their materials only: the students' look is unchanged).
+const ENV_PICK_KEY = "ba-viewer-env-pick", ENV_PLACE_KEY = "ba-viewer-env-place";
+const ENV_PLACE_DEFAULT = { scale: 1, rotation: 0, x: 0, z: 0, y: 0 };
+let envToken = 0;
+let roomEnvMap = null;
+function isGlb(f) { return /\.glb$/i.test(f.name) || f.type === "model/gltf-binary"; }
+// every furniture piece the interaction data uses, by display name
+const furnitureEnvs = (() => {
+  const byId = new Map();
+  for (const it of cafeData?.interactions ?? []) {
+    if (it.furnitureId && it.furnitureGlb && !byId.has(it.furnitureId)) {
+      byId.set(it.furnitureId, { id: it.furnitureId, glb: it.furnitureGlb, name: furnitureNames[it.furnitureId] ?? it.furnitureId.replace(/^my_/, "").replace(/_/g, " ") });
+    }
+  }
+  return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name));
+})();
+// how far the camera must see to take in the whole environment (0: none)
+function envReach() {
+  if (!env) return 0;
+  const sphere = new THREE.Box3().setFromObject(envRoot).getBoundingSphere(new THREE.Sphere());
+  return camera.position.distanceTo(sphere.center) + sphere.radius * 1.2;
+}
+function fitEnvRange() {
+  const far = envReach();
+  if (far > camera.far) { camera.far = far; camera.updateProjectionMatrix(); }
+}
+function furnPlaces() {
+  try { return JSON.parse(localStorage.getItem(ENV_PLACE_KEY) || "{}") || {}; } catch { return {}; }
+}
+function applyEnvPlace() {
+  if (!env) return;
+  const pl = env.place;
+  envRoot.position.set(pl.x, pl.y, pl.z);
+  envRoot.rotation.set(0, THREE.MathUtils.degToRad(pl.rotation), 0);
+  envRoot.scale.setScalar(pl.scale);
+  envRoot.updateMatrixWorld(true);
+  fitEnvRange();
+}
+let envSaveTimer = 0;
+function saveEnvPlace() {
+  clearTimeout(envSaveTimer);
+  const e = env;
+  envSaveTimer = setTimeout(() => {
+    if (!e) return;
+    if (e.item) { e.item.settings = { ...e.place }; persistBg(e.item); }
+    else {
+      const all = furnPlaces();
+      all[e.key.slice(5)] = e.place;
+      try { localStorage.setItem(ENV_PLACE_KEY, JSON.stringify(all)); } catch {}
+    }
+  }, 300);
+}
+// the surface under the students: cast down from their hips, so a floor is found under a roof (world y, or null)
+function envFloorHit() {
+  const feet = ground.position.y, hips = feet + Math.max(0.3, (model?.height || 1.2) * 0.5);
+  const ray = new THREE.Raycaster(new THREE.Vector3(ground.position.x, hips, ground.position.z), new THREE.Vector3(0, -1, 0));
+  const hit = ray.intersectObject(env.content, true).find((h) => !h.object.userData.isOutline && h.object.visible);
+  return hit ? hit.point.y : null;
+}
+// Snap to floor: move the environment up or down so that surface meets the students' feet
+function snapEnvToFloor() {
+  if (!env) return;
+  const feet = ground.position.y;
+  env.place.y = 0;
+  applyEnvPlace();
+  const hit = envFloorHit();
+  if (hit != null) env.place.y = feet - hit;
+  else {
+    const box = new THREE.Box3().setFromObject(env.content);
+    if (!box.isEmpty()) env.place.y = feet - box.min.y; // nothing under the students: stand on its lowest point
+  }
+  applyEnvPlace();
+  syncEnvUi();
+  saveEnvPlace();
+}
+// First placement of a game furniture piece: where the game puts it (on the cafe floor, students at its origin),
+// stepping the students up onto a surface just under them (a stage, a platform). When its origin is inside it
+// with no such surface (a wall piece like the Gehenna balcony), it's moved back to stand behind the students.
+function placeFurnitureDefault() {
+  const feet = ground.position.y;
+  env.place = { ...ENV_PLACE_DEFAULT };
+  applyEnvPlace();
+  const hit = envFloorHit();
+  if (hit != null && Math.abs(hit - feet) <= 0.6) env.place.y = feet - hit;
+  else {
+    const box = new THREE.Box3().setFromObject(env.content), gx = ground.position.x, gz = ground.position.z;
+    if (!box.isEmpty() && gx > box.min.x && gx < box.max.x && gz > box.min.z && gz < box.max.z) env.place.z = gz - 0.3 - box.max.z;
+  }
+  applyEnvPlace();
+  saveEnvPlace();
+}
+function disposeEnvContent(root) {
+  const mats = new Set();
+  root.traverse((o) => {
+    o.geometry?.dispose();
+    for (const m of [o.material, o.userData.origMat, o.userData.toonMat, o.userData.mxMat, o.userData.stdMat].flat()) if (m) mats.add(m);
+  });
+  for (const m of mats) {
+    for (const v of Object.values(m)) if (v?.isTexture && v !== roomEnvMap) v.dispose();
+    m.dispose?.();
+  }
+}
+function clearEnv() {
+  if (!env) return;
+  env.mixer?.stopAllAction();
+  envRoot.remove(env.content);
+  disposeEnvContent(env.content);
+  env = null;
+  envRoot.position.set(0, 0, 0); envRoot.rotation.set(0, 0, 0); envRoot.scale.setScalar(1);
+}
+// an uploaded GLB: its own materials, no lights or cameras of its own
+async function sceneFromGlb(blob) {
+  const gltf = await new GLTFLoader().parseAsync(await blob.arrayBuffer(), "");
+  const root = gltf.scene;
+  const extra = [];
+  root.traverse((o) => { if (o.isLight || o.isCamera) extra.push(o); });
+  for (const o of extra) o.removeFromParent();
+  if (!roomEnvMap) {
+    const pm = new THREE.PMREMGenerator(renderer);
+    roomEnvMap = pm.fromScene(new RoomEnvironment(), 0.04).texture;
+    pm.dispose();
+  }
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    for (const m of [o.material].flat()) if (m?.isMeshStandardMaterial && !m.envMap) { m.envMap = roomEnvMap; m.envMapIntensity = 0.6; m.needsUpdate = true; }
+  });
+  return { root, clips: gltf.animations };
+}
+// key: "furn:<furniture id>", "up:<library id>" or null for none
+async function pickEnv(key, save = true) {
+  const token = ++envToken;
+  envWanted = key;
+  if (save) try { key ? localStorage.setItem(ENV_PICK_KEY, key) : localStorage.removeItem(ENV_PICK_KEY); } catch {}
+  if (!key) {
+    clearEnv();
+    applyShadows();
+    syncEnvUi();
+    updateHash();
+    return;
+  }
+  const furn = key.startsWith("furn:") ? furnitureEnvs.find((f) => f.id === key.slice(5)) : null;
+  const item = key.startsWith("up:") ? bgItems.find((x) => x.id === key.slice(3) && x.kind === "scene") : null;
+  if (!furn && !item) { if (token === envToken) { envWanted = env?.key ?? null; syncEnvUi(); } return; }
+  const name = furn?.name ?? item.name;
+  bgMessage(t("env.loading", { name }));
+  let next;
+  try {
+    if (furn) {
+      const gltf = await new GLTFLoader().parseAsync(await fetchAsset(furn.glb), "");
+      const p = furniturePuppet(gltf, furn.id);
+      next = { key, name, content: p.root, puppet: p, clips: p.clips, place: { ...ENV_PLACE_DEFAULT, ...(furnPlaces()[furn.id] ?? {}) }, fresh: !furnPlaces()[furn.id] };
+    } else {
+      const sc = await sceneFromGlb(item.files[0]);
+      next = { key, name, content: sc.root, item, clips: sc.clips, place: { ...ENV_PLACE_DEFAULT, ...(item.settings ?? {}) }, fresh: !item.settings };
+    }
+  } catch (e) {
+    console.error(e);
+    if (token === envToken) { bgMessage(t("env.loadFailed", { name, err: e.message })); envWanted = env?.key ?? null; syncEnvUi(); }
+    return;
+  }
+  if (token !== envToken) { disposeEnvContent(next.content); return; }
+  clearEnv();
+  bgMessage("");
+  env = next;
+  // the students' shadows fall on the ground plane, drawn over the environment's floor; shadows on the
+  // environment itself would barely show on dark furniture and not at all in the MX shader, and doubled up with it
+  env.content.traverse((o) => { if (o.isMesh) o.castShadow = o.receiveShadow = false; });
+  envRoot.add(env.content);
+  // furniture: its idle loop if it has one; uploads: their first animation
+  const clip = env.clips.find((c) => /_Idle$/i.test(c.name)) ?? env.clips[0];
+  if (clip) {
+    env.mixer = env.puppet?.mixer ?? new THREE.AnimationMixer(env.content);
+    env.action = env.mixer.clipAction(clip);
+    env.action.play();
+    env.mixer.update(0);
+  }
+  applyEnvPlace();
+  if (env.fresh) env.puppet ? placeFurnitureDefault() : snapEnvToFloor();
+  applyShadows();
+  applyLook();
+  syncEnvUi();
+  updateHash();
+}
+async function addEnvFiles(files) {
+  const free = BG_MAX_ITEMS - bgItems.length;
+  if (free <= 0) { bgMessage(t("bg.full", { n: BG_MAX_ITEMS })); return; }
+  let last = null;
+  for (const f of files.slice(0, free)) {
+    try {
+      const blob = new Blob([f], { type: "model/gltf-binary" });
+      const sc = await sceneFromGlb(blob); // check it loads, and render its thumbnail
+      const thumb = await envThumb(sc.root);
+      disposeEnvContent(sc.root);
+      const item = { id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`, name: f.name.replace(/\.glb$/i, ""), kind: "scene", files: [blob], thumb, settings: null, added: Date.now() };
+      if (!(await persistBg(item))) break;
+      bgItems.push(item);
+      last = item;
+    } catch (e) {
+      console.error(e);
+      bgMessage(t("env.loadFailed", { name: f.name, err: e.message }));
+    }
+  }
+  if (files.length > free) bgMessage(t("bg.full", { n: BG_MAX_ITEMS }));
+  syncEnvUi();
+  if (last) await pickEnv(`up:${last.id}`);
+}
+// a 160×120 picture of a scene, from the front and a little above, for its library tile
+async function envThumb(root) {
+  const w = 160, h = 120, sc = new THREE.Scene();
+  sc.background = new THREE.Color($("bg").value);
+  sc.add(new THREE.HemisphereLight(0xffffff, 0x9aa6b8, 1.6));
+  const light = new THREE.DirectionalLight(0xffffff, 2.2);
+  light.position.set(1.5, 3, 2.5);
+  sc.add(light, root);
+  root.updateMatrixWorld(true);
+  const sphere = new THREE.Box3().setFromObject(root).getBoundingSphere(new THREE.Sphere());
+  const cam = new THREE.PerspectiveCamera(40, w / h, Math.max(0.01, sphere.radius / 100), sphere.radius * 10 + 1);
+  const d = sphere.radius / Math.sin(THREE.MathUtils.degToRad(20)) || 1;
+  cam.position.copy(sphere.center).add(new THREE.Vector3(0, 0.45, 1).normalize().multiplyScalar(d));
+  cam.lookAt(sphere.center);
+  const rt = new THREE.WebGLRenderTarget(w, h, { samples: 4 });
+  rt.texture.colorSpace = THREE.SRGBColorSpace;
+  renderer.setRenderTarget(rt);
+  renderer.render(sc, cam);
+  const buf = new Uint8Array(w * h * 4);
+  renderer.readRenderTargetPixels(rt, 0, 0, w, h, buf);
+  renderer.setRenderTarget(null);
+  rt.dispose();
+  sc.remove(root);
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  const img = c.getContext("2d").createImageData(w, h);
+  for (let y = 0; y < h; y++) img.data.set(buf.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4);
+  c.getContext("2d").putImageData(img, 0, 0);
+  return new Promise((resolve) => c.toBlob((b) => resolve(b), "image/jpeg", 0.8));
+}
+async function removeEnvItem(item) {
+  await deleteItem(item.id);
+  bgItems = bgItems.filter((x) => x !== item);
+  const url = bgThumbUrls.get(item.id);
+  if (url) { URL.revokeObjectURL(url); bgThumbUrls.delete(item.id); }
+  if (envWanted === `up:${item.id}`) await pickEnv(null);
+  else syncEnvUi();
+}
+// The environment's shader: "match" follows the students (Shader setting and outlines), "own" keeps the GLB's
+// materials with no outlines, "toon" / "mx" always use that one. Furniture defaults to match, uploads to their own.
+const envShader = (e) => e.place.shader ?? (e.puppet ? "match" : "own");
+// toon / MX materials and outlines for an uploaded scene, made the first time it's drawn with them
+function ensureEnvLook(e) {
+  if (e.toonables) return;
+  if (e.puppet) { e.toonables = e.puppet.toonables; e.outlines = e.puppet.outlines; return; }
+  e.toonables = []; e.outlines = [];
+  const meshes = [];
+  e.content.traverse((o) => { if (o.isMesh && !o.userData.isOutline) meshes.push(o); });
+  for (const o of meshes) {
+    const src = o.material;
+    o.userData.origMat = src;
+    if (Array.isArray(src)) {
+      o.userData.toonMat = src.map((m) => toonFor(m, false));
+      o.userData.mxMat = src.map((m) => createMxMaterial(m, "body"));
+    } else {
+      o.userData.toonMat = toonFor(src, false);
+      o.userData.mxMat = createMxMaterial(src, "body");
+      if (!(src.alphaTest > 0 || src.transparent)) e.outlines.push(addOutline(o, src, "body"));
+    }
+    e.toonables.push(o);
+  }
+}
+function applyEnvLook() {
+  if (!env) return;
+  const s = envShader(env);
+  if (s === "own" && !env.toonables && !env.puppet) return; // an upload still on its own materials
+  ensureEnvLook(env);
+  const mode = s === "match" ? $("shader").value : s;
+  for (const o of env.toonables) {
+    o.material = mode === "mx" && o.userData.mxMat ? o.userData.mxMat
+      : mode === "toon" && o.userData.toonMat ? o.userData.toonMat
+      : o.userData.origMat;
+  }
+  const show = s !== "own" && $("outline").checked;
+  for (const l of env.outlines) {
+    l.visible = show;
+    if (mode === "mx" && l.userData.mxMat) l.material = l.userData.mxMat;
+    else if (l.userData.stdMat) l.material = l.userData.stdMat;
+  }
+}
+$("env-shader").addEventListener("change", (e) => {
+  if (!env) return;
+  env.place.shader = e.target.value;
+  saveEnvPlace();
+  applyEnvLook();
+});
+// the panel's environment section
+function syncEnvUi() {
+  const grid = $("env-grid");
+  grid.replaceChildren();
+  const tile = (label, selected, onPick, extra) => {
+    const b = document.createElement("div");
+    b.className = "bg-tile";
+    b.setAttribute("role", "option");
+    b.setAttribute("aria-selected", String(selected));
+    b.tabIndex = 0;
+    b.title = label;
+    b.addEventListener("click", onPick);
+    b.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onPick(); } });
+    extra?.(b);
+    grid.append(b);
+  };
+  tile(t("env.none"), !envWanted, () => envWanted && pickEnv(null), (b) => b.classList.add("bg-tile-colour", "env-none"));
+  for (const it of bgItems.filter((x) => x.kind === "scene")) {
+    tile(it.name, envWanted === `up:${it.id}`, () => envWanted !== `up:${it.id}` && pickEnv(`up:${it.id}`), (b) => {
+      const url = bgThumbUrl(it);
+      if (url) b.style.backgroundImage = `url("${url}")`;
+      const badge = document.createElement("span");
+      badge.className = "bg-badge";
+      badge.textContent = t("env.badge");
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "bg-del";
+      del.textContent = "✕";
+      del.title = del.ariaLabel = t("bg.remove", { name: it.name });
+      del.addEventListener("click", (e) => { e.stopPropagation(); removeEnvItem(it); });
+      b.append(badge, del);
+    });
+  }
+  syncFurnGrid();
+  $("env-place").classList.toggle("hidden", !env);
+  if (env) {
+    const pl = env.place;
+    $("env-scale").value = Math.log10(pl.scale);
+    $("env-rot").value = pl.rotation;
+    $("env-x").value = pl.x;
+    $("env-z").value = pl.z;
+    $("env-y").value = pl.y;
+    $("env-shader").value = envShader(env);
+  }
+  syncEnvLabels();
+}
+// Game furniture: a grid of SchaleDB's icons (icons/furniture/<id>.webp; the name where there's none), filtered by
+// the search box. Built once; picking a tile loads it, picking the current one again clears it.
+function syncFurnGrid() {
+  const grid = $("env-furn-grid");
+  if (!grid.childElementCount) {
+    for (const f of furnitureEnvs) {
+      const b = document.createElement("div");
+      b.className = "bg-tile furn-tile";
+      b.setAttribute("role", "option");
+      b.tabIndex = 0;
+      b.title = f.name;
+      b.dataset.id = f.id;
+      b.dataset.search = `${f.name} ${f.id}`.toLowerCase();
+      const img = document.createElement("img");
+      img.loading = "lazy";
+      img.alt = "";
+      img.src = `./icons/furniture/${f.id}.webp`;
+      img.addEventListener("error", () => { img.remove(); b.classList.add("no-icon"); });
+      const name = document.createElement("span");
+      name.className = "bg-badge";
+      name.textContent = f.name;
+      b.append(img, name);
+      const pick = () => pickEnv(envWanted === `furn:${f.id}` ? null : `furn:${f.id}`);
+      b.addEventListener("click", pick);
+      b.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } });
+      grid.append(b);
+    }
+  }
+  const cur = envWanted?.startsWith("furn:") ? envWanted.slice(5) : null;
+  const q = $("env-furn-search").value.trim().toLowerCase();
+  for (const b of grid.children) {
+    b.setAttribute("aria-selected", String(b.dataset.id === cur));
+    b.hidden = !!q && !q.split(/\s+/).every((w) => b.dataset.search.includes(w));
+  }
+}
+$("env-furn-search").addEventListener("input", syncFurnGrid);
+function syncEnvLabels() {
+  if (!env) return;
+  const pl = env.place;
+  $("env-scale-val").textContent = `${pl.scale.toFixed(pl.scale < 1 ? 2 : 1)}×`;
+  $("env-rot-val").textContent = `${Math.round(pl.rotation)}°`;
+  $("env-x-val").textContent = `${pl.x.toFixed(2)} m`;
+  $("env-z-val").textContent = `${pl.z.toFixed(2)} m`;
+  $("env-y-val").textContent = `${pl.y.toFixed(2)} m`;
+}
+const envSlider = (id, key, toValue = Number) => $(id).addEventListener("input", (e) => {
+  if (!env) return;
+  env.place[key] = toValue(e.target.value);
+  applyEnvPlace();
+  syncEnvLabels();
+  saveEnvPlace();
+});
+envSlider("env-scale", "scale", (v) => 10 ** Number(v));
+envSlider("env-rot", "rotation");
+envSlider("env-x", "x");
+envSlider("env-z", "z");
+envSlider("env-y", "y");
+$("env-snap").addEventListener("click", snapEnvToFloor);
+$("env-add").addEventListener("click", () => $("env-file").click());
+$("env-file").addEventListener("change", async (e) => {
+  await addEnvFiles([...e.target.files]);
+  e.target.value = "";
+});
+// restore: a linked furniture environment, else the last one picked (uploads need the library loaded)
+envReady = true;
+bgLoaded.then(() => {
+  const linked = new URLSearchParams(location.hash.slice(1)).get("env");
+  let key = linked ? `furn:${linked}` : null;
+  if (!key) try { key = localStorage.getItem(ENV_PICK_KEY); } catch {}
+  syncEnvUi();
+  if (key && envWanted !== key) pickEnv(key, !!linked);
+});
 // Pieces that play a song (Hina (Dress)'s Grand Piano, Saori (Swimsuit)'s DJ table, the idol stage) have two
 // interactions for the same students: the BgmTrack performance and an idle loop between songs.
 const songFurniture = new Set((cafeData?.interactions ?? []).filter((it) => /__BgmTrack_/.test(it.id)).map((it) => it.furnitureId));
 function cafeLabel(it, file) {
-  let name = it.kind === "victory" ? `胜利姿势${it.variant ? `（${ZH_VARIANT[it.variant] ?? it.variant}）` : ""}` : furnitureZh[it.furnitureId] ?? it.name ?? furnitureNames[it.furnitureId] ?? it.furnitureId.replace(/^my_/, "").replace(/_/g, " ");
-  if (/__BgmTrack_/.test(it.id)) name += "（演奏）";
-  else if (songFurniture.has(it.furnitureId) && it.studentSlots.every((sl) => sl.segments.every((g) => /Idle/i.test(g.clip)))) name += "（待机）";
+  let name = it.kind === "victory" ? t("cafe.victoryName", { variant: it.variant }) : it.name ?? furnitureNames[it.furnitureId] ?? it.furnitureId.replace(/^my_/, "").replace(/_/g, " ");
+  if (/__BgmTrack_/.test(it.id)) name = t("cafe.performance", { name });
+  else if (songFurniture.has(it.furnitureId) && it.studentSlots.every((sl) => sl.segments.every((g) => /Idle/i.test(g.clip)))) name = t("cafe.idle", { name });
   const seq = it.id.match(/__seq(\d+)$/);
-  const base = seq ? `${name}（第 ${Number(seq[1]) + 1} 段）` : name;
+  const base = seq ? t("cafe.partSeq", { name, n: Number(seq[1]) + 1 }) : name;
   const others = it.studentSlots.filter((s) => s.studentGlb !== file).map((s) => title(byFile.get(s.studentGlb)) ?? s.studentGlb);
-  return others.length ? `${base}（与 ${others.join("、")} 一起）` : base;
+  return others.length ? t("cafe.withOthers", { base, others: others.join(", ") }) : base;
 }
-// tracks that bind to something under root (skips bones/nodes the model doesn't have)
+const cafeClipLabel = (it, file) => `${it.kind === "victory" ? "🏆" : "☕"} ${cafeLabel(it, file)}`;
+// The names a track binds to under root: none for bones/nodes the model doesn't have. Motion files (furniture
+// interactions) switch body parts by mesh name, but in the model three.js may have renamed that mesh: when an
+// empty node shares its name it becomes CH0123_CutIn_Body_1, and a mesh with several materials is a group of
+// parts (CH0123_CutIn_Body_2…7). Such a morph track goes to every part (Shigure (Hot Spring)'s bathtub clip
+// switching her to her towel body).
 function fitsUnder(root) {
-  const nodes = new Map();
-  root.traverse((o) => o.name && !nodes.has(o.name) && nodes.set(o.name, o));
+  const nodes = new Map(), parts = new Map();
+  const base = (n) => n?.replace(/_\d+$/, "");
+  root.traverse((o) => {
+    if (o.name && !nodes.has(o.name)) nodes.set(o.name, o);
+    if (o.isMesh && o.morphTargetInfluences?.length && o.name) {
+      for (const k of new Set([base(o.name), base(o.parent?.name)])) if (k) parts.set(k, [...(parts.get(k) ?? []), o]);
+    }
+  });
   return (t) => {
     const { nodeName, propertyName } = THREE.PropertyBinding.parseTrackName(t.name);
     const node = nodes.get(nodeName);
-    return node && (propertyName !== "morphTargetInfluences" || node.morphTargetInfluences);
+    if (propertyName !== "morphTargetInfluences") return node ? [t.name] : [];
+    if (node?.morphTargetInfluences) return [t.name];
+    return [...new Set(parts.get(nodeName) ?? [])].map((c) => t.name.replace(nodeName, c.name));
   };
 }
 // Splice timeline segments ({clip, start, duration, clipIn, timeScale}) into one track set.
@@ -3487,19 +4662,22 @@ function spliceTracks(clips, segments, fits, acc = new Map()) {
     if (!clip) { console.warn(`[cafe] clip not found: ${seg.clip}`); continue; }
     const ts = seg.timeScale || 1, a = seg.clipIn || 0, b = a + seg.duration * ts;
     for (const tr of clip.tracks) {
-      if (fits && !fits(tr)) continue;
-      let e = acc.get(tr.name);
-      if (!e) acc.set(tr.name, (e = { ctor: tr.constructor, interp: tr.getInterpolation(), times: [], values: [] }));
+      const names = fits ? fits(tr) : [tr.name];
+      if (!names.length) continue;
       const ip = tr.createInterpolant();
       const sample = [a];
       for (const t of tr.times) if (t > a && t < b) sample.push(t);
       sample.push(b);
-      for (const t of sample) {
-        let out = seg.start + (t - a) / ts - (t === b ? 1e-4 : 0);
-        const last = e.times[e.times.length - 1];
-        if (last !== undefined && out <= last) out = last + 1e-5;
-        e.times.push(out);
-        for (const v of ip.evaluate(t)) e.values.push(v);
+      for (const name of names) {
+        let e = acc.get(name);
+        if (!e) acc.set(name, (e = { ctor: tr.constructor, interp: tr.getInterpolation(), times: [], values: [] }));
+        for (const t of sample) {
+          let out = seg.start + (t - a) / ts - (t === b ? 1e-4 : 0);
+          const last = e.times[e.times.length - 1];
+          if (last !== undefined && out <= last) out = last + 1e-5;
+          e.times.push(out);
+          for (const v of ip.evaluate(t)) e.values.push(v);
+        }
       }
     }
   }
@@ -3555,14 +4733,13 @@ function furniturePuppet(gltf, id) {
   return p;
 }
 
-let cafe = null;      // { it, host, clipName, furn: {p, action} | null, others: [participant] }
 // Props "No furniture" (and "None"): hide the piece an interaction is played on; students stay where the
 // timeline puts them. Hidden furniture isn't drawn, casts no shadow and is left out of framing and the export
 // crop. "No furniture" can only be picked while an interaction has furniture; otherwise it shows everything.
 function applyFurniture() {
   const opt = $("props").querySelector('option[value="nofurn"]');
   opt.disabled = !cafe?.furn;
-  opt.title = cafe?.furn ? "" : "Only in interactions with furniture";
+  opt.title = cafe?.furn ? "" : t("props.nofurnDisabled");
   if (cafe?.furn) cafe.furn.p.root.visible = !["nofurn", "none"].includes($("props").value);
 }
 // the Props value for the students' own props and accessories ("No furniture" leaves those all shown)
@@ -3574,12 +4751,12 @@ let cafeToken = 0;
 // when a different model is picked for the slot, that model is shown and copies the donor's pose (motion swap).
 async function buildOther(it, clipName, slot, anims, entry) {
   const orig = byFile.get(slot.studentGlb);
-  $("loading-text").textContent = `正在加载 ${title(orig)}…`;
+  $("loading-text").textContent = t("loading.model", { name: title(orig) });
   const donor = makePuppet(await parseModel(orig, undefined, null), orig);
   let shown = donor;
   if (entry && entry !== orig) {
     try {
-      $("loading-text").textContent = `正在加载 ${title(entry)}…`;
+      $("loading-text").textContent = t("loading.model", { name: title(entry) });
       shown = makePuppet(await parseModel(entry, undefined, null), entry);
     } catch (e) { disposePuppet(donor); throw e; }
   }
@@ -3588,7 +4765,7 @@ async function buildOther(it, clipName, slot, anims, entry) {
   const a = donor.mixer.clipAction(clip);
   a.setLoop(THREE.LoopRepeat, Infinity);
   a.play();
-  return { slot, anims, orig, entry: shown.entry, donor, shown, action: a, swap: null, halo: "model", props: "all", open: false };
+  return { slot, anims, orig, entry: shown.entry, donor, shown, action: a, swap: null, halo: "model", headgear: "model", props: "all", open: false };
 }
 // put a participant at its slot (the shown model and the hidden motion student alike)
 function placeAt(p, pos, yaw = 0) { p.root.position.fromArray(pos ?? [0, 0, 0]); p.root.rotation.set(0, yaw ?? 0, 0); p.root.updateMatrixWorld(true); }
@@ -3602,9 +4779,13 @@ function attachOther(o) {
     setSwapIdle(o.shown, o.swap, o.action.getClip());
   }
   applyOtherHalo(o);
+  applyOtherHeadgear(o);
 }
 function applyOtherHalo(o) {
   haloFor(o.shown, o.swap, o.halo === "motion" && !o.swap ? "model" : o.halo);
+}
+function applyOtherHeadgear(o) {
+  headgearFor(o.shown, o.swap, o.headgear === "motion" && !o.swap ? "model" : o.headgear);
 }
 function disposeOther(o) {
   disposePuppet(o.donor);
@@ -3636,8 +4817,8 @@ function syncCafeOptions() {
     g.append(...items.map((it) => new Option(cafeLabel(it, src.file), it.id)).sort((a, b) => a.text.localeCompare(b.text)));
     return [g];
   };
-  $("cafe").replaceChildren(new Option(list.length ? `无（可用 ${list.length} 个）` : "该学生没有可用互动", ""),
-    ...group("家具", list.filter((it) => it.kind !== "victory")), ...group("胜利", list.filter((it) => it.kind === "victory")));
+  $("cafe").replaceChildren(new Option(list.length ? t("cafe.noneAvailable", { n: list.length }) : t("cafe.noneForStudent"), ""),
+    ...group(t("cafe.groupFurniture"), list.filter((it) => it.kind !== "victory")), ...group(t("cafe.groupVictory"), list.filter((it) => it.kind === "victory")));
   $("cafe").disabled = !list.length;
   $("cafe").value = cafe?.it.id ?? "";
   syncCafeWith();
@@ -3654,14 +4835,14 @@ function syncCafeWith() {
     if (!shown.includes(o)) continue;
     const chip = document.createElement("button");
     chip.className = "chip";
-    chip.title = `更改 ${title(o.orig)} 所扮演的角色`;
+    chip.title = t("cafe.changePartTitle", { name: title(o.orig) });
     const img = document.createElement("img");
     img.alt = "";
     if (iconUrl(o.entry)) img.src = iconUrl(o.entry);
     const text = document.createElement("span");
     text.className = "chip-text";
     const small = document.createElement("small");
-    small.textContent = o.entry === o.orig ? "一同" : `作为 ${title(o.orig)}`;
+    small.textContent = o.entry === o.orig ? t("cafe.with") : t("cafe.asOrig", { name: title(o.orig) });
     const name = document.createElement("b");
     name.textContent = title(o.entry);
     text.append(small, name);
@@ -3671,7 +4852,7 @@ function syncCafeWith() {
     const gear = document.createElement("button");
     gear.className = "icon-btn small-icon";
     gear.textContent = "⚙";
-    gear.title = gear.ariaLabel = `${title(o.entry)} 的光环与道具`;
+    gear.title = gear.ariaLabel = t("cafe.partGear", { name: title(o.entry) });
     gear.setAttribute("aria-expanded", String(o.open));
     gear.addEventListener("click", () => { o.open = !o.open; syncCafeWith(); });
     box.append(gear);
@@ -3679,7 +4860,7 @@ function syncCafeWith() {
       const x = document.createElement("button");
       x.className = "icon-btn";
       x.textContent = "✕";
-      x.title = x.ariaLabel = `恢复 ${title(o.orig)}`;
+      x.title = x.ariaLabel = t("cafe.putBack", { name: title(o.orig) });
       x.addEventListener("click", () => setParticipant(i, o.orig));
       box.append(x);
     }
@@ -3697,16 +4878,18 @@ function syncCafeWith() {
       const label = document.createElement("label");
       label.className = "field inline";
       const sel = document.createElement("select");
-      for (const [v, t, disabled] of values) { const op = new Option(t, v); op.disabled = !!disabled; sel.append(op); }
+      for (const [v, txt, disabled] of values) { const op = new Option(txt, v); op.disabled = !!disabled; sel.append(op); }
       sel.value = value;
       sel.addEventListener("change", () => onChange(sel.value));
       label.append(labelText, sel);
       return label;
     };
     row.append(who,
-      field("光环", [["model", "自带"], ["motion", `来自 ${title(o.orig)}`, !o.swap], ["off", "关闭"]],
+      field(t("controls.halo"), [["model", t("halo.own")], ["motion", t("halo.from", { name: title(o.orig) }), !o.swap], ["off", t("halo.off")]],
         o.halo === "motion" && !o.swap ? "model" : o.halo, (v) => { o.halo = v; applyOtherHalo(o); step(0); }),
-      field("道具", [["all", "全部"], ["noacc", "无配件"], ["none", "无"]], o.props, (v) => { o.props = v; step(0); }));
+      field(t("controls.headgear"), [["model", t("headgear.own")], ["motion", t("headgear.from", { name: title(o.orig) }), !o.swap], ["off", t("headgear.off")]],
+        o.headgear === "motion" && !o.swap ? "model" : o.headgear, (v) => { o.headgear = v; applyOtherHeadgear(o); step(0); }),
+      field(t("controls.props"), [["all", t("props.all")], ["noacc", t("props.noacc")], ["none", t("props.none")]], o.props, (v) => { o.props = v; step(0); }));
     opts.append(row);
   }
   opts.classList.toggle("hidden", !opts.childElementCount);
@@ -3720,7 +4903,7 @@ async function setParticipant(i, entry) {
   try {
     const n = await buildOther(c.it, c.clipName, o.slot, o.anims, entry);
     if (cafe !== c) { disposeOther(n); return; }
-    Object.assign(n, { halo: o.halo, props: o.props, open: o.open });
+    Object.assign(n, { halo: o.halo, headgear: o.headgear, props: o.props, open: o.open });
     disposeOther(o);
     c.others[i] = n;
     attachOther(n);
@@ -3730,15 +4913,21 @@ async function setParticipant(i, entry) {
     show(null);
   } catch (e) {
     console.error(e);
-    $("error").textContent = `无法加载 ${title(entry)}：${e.message}`;
+    $("error").textContent = t("error.loadNamed", { name: title(entry), err: e.message });
     show("error");
   }
   syncCafeWith();
 }
 function fillAnimOptions() {
   const clips = driver().clips;
-  $("anim").replaceChildren(...clips.map((c) => new Option(zhClip(c.name, furnitureZh), c.name)));
-  $("anim").value = action ? action.getClip().name : "";
+  const sel = $("anim");
+  sel.replaceChildren(...clips.map((c) => {
+    const label = cafe && c.name === cafe.clipName ? cafeClipLabel(cafe.it, cafe.host.entry.file) : zhClip(c.name, furnitureZh);
+    return new Option(label, c.name);
+  }));
+  if (!clips.length) sel.append(new Option(t("controls.noAnimations"), ""));
+  sel.disabled = !clips.length;
+  sel.value = action ? action.getClip().name : "";
   rebuildPreviews();
 }
 function clearCafe() {
@@ -3773,15 +4962,15 @@ async function loadCafe(id, picks = new Map()) {
   try {
     const motions = async (slot) => {
       if (!slot.motionGlb) return null; // victory: the student's own clips
-      $("loading-text").textContent = `正在加载 ${slot.motionGlb.split("/").pop()}…`;
+      $("loading-text").textContent = t("loading.model", { name: slot.motionGlb.split("/").pop() });
       return (await new GLTFLoader().parseAsync(await fetchAsset(slot.motionGlb), "")).animations;
     };
     const mainAnims = (await motions(mainSlot)) ?? [...host.clips];
     if (it.furnitureGlb) {
-      $("loading-text").textContent = `正在加载 ${furnitureZh[it.furnitureId] ?? furnitureNames[it.furnitureId] ?? it.furnitureId}…`;
+      $("loading-text").textContent = t("loading.model", { name: furnitureNames[it.furnitureId] ?? it.furnitureId });
       furn = furniturePuppet(await new GLTFLoader().parseAsync(await fetchAsset(it.furnitureGlb), ""), it.furnitureId);
     }
-    const clipName = `${it.kind === "victory" ? "🏆" : "☕"} ${cafeLabel(it, file)}`;
+    const clipName = cafeClipLabel(it, file);
     for (const slot of it.studentSlots) {
       if (slot === mainSlot) continue;
       if (!byFile.get(slot.studentGlb)) { console.warn(`[cafe] no model for ${slot.studentGlb}`); continue; }
@@ -3827,7 +5016,7 @@ async function loadCafe(id, picks = new Map()) {
     others.forEach(disposeOther);
     if (token !== cafeToken || e.name === "AbortError") return;
     console.error(e);
-    $("error").textContent = `无法加载该互动：${e.message}`;
+    $("error").textContent = t("error.loadInteraction", { err: e.message });
     show("error");
   }
 }
@@ -3850,6 +5039,7 @@ function stepCafe(dt) {
       for (const { mesh } of o.swap.mouths) mesh.visible = mesh.morphTargetInfluences[0] < 0.99999;
     }
     propsFor(o.donor, o.shown, o.swap, o.props, o.action.getClip());
+    applyOtherHeadgear(o);
     if (!o.swap) syncMouthBodies(o.shown, false);
     for (const p of otherPuppets(o)) {
       applySquash(p);
@@ -3869,12 +5059,12 @@ $("cafe").addEventListener("change", (e) => loadCafe(e.target.value));
 const PREVIEWS_KEY = "ba-viewer-previews";
 const PREVIEW_FPS = 15, PREVIEW_BUDGET_MS = 5;
 const PREVIEW_FAMILIES = [
-  ["all", "全部", () => true],
-  ["cafe", "咖啡厅", (n) => /^(Cafe|Field|Public|Lobby)/i.test(n)],
-  ["battle", "临战", (n) => /^(Normal|Stand|Kneel|Move|Enemy|Sit|Ground|Fly|Ride|Riding)_/i.test(n)],
-  ["ex", "技能", (n) => /^Exs/i.test(n)],
-  ["victory", "胜利", (n) => /^(Victory|Formation)/i.test(n)],
-  ["vital", "受创", (n) => /^Vital/i.test(n)],
+  ["all", "previews.familyAll", () => true],
+  ["cafe", "previews.familyCafe", (n) => /^(Cafe|Field|Public|Lobby)/i.test(n)],
+  ["battle", "previews.familyBattle", (n) => /^(Normal|Stand|Kneel|Move|Enemy|Sit|Ground|Fly|Ride|Riding)_/i.test(n)],
+  ["ex", "previews.familyEx", (n) => /^Exs/i.test(n)],
+  ["victory", "previews.familyVictory", (n) => /^(Victory|Formation)/i.test(n)],
+  ["vital", "previews.familyVital", (n) => /^Vital/i.test(n)],
 ];
 const previewFamily = (name) => PREVIEW_FAMILIES.slice(1).find(([, , test]) => test(name))?.[0] ?? "other";
 // Interactions (furniture, victory, field) come after the animations in All, and have their own filter. Each one
@@ -3921,7 +5111,7 @@ const lookChanged = () => {
   previewsDirty = true;
   for (const pc of previewInteractions.values()) if (pc.it) pc.lookStale = true;
 };
-for (const id of ["controls", "mx-panel"]) {
+for (const id of ["controls", "mx-panel", "bg-panel"]) {
   $(id).addEventListener("input", lookChanged);
   $(id).addEventListener("change", lookChanged);
 }
@@ -3946,14 +5136,14 @@ function rebuildPreviews() {
   const clips = model ? driver().clips.filter((c) => c.name !== cafe?.clipName) : [];
   const src = motionSrc ?? current; // like the Interaction menu: with a motion swap, the motion student's
   const its = model ? (cafeByFile.get(src?.file) ?? []) : [];
-  const why = !model ? "选择一名学生以预览其动画。" : !clips.length && !its.length ? "没有动画。" : "";
+  const why = !model ? t("previews.emptyNoModel") : !clips.length && !its.length ? t("previews.emptyNoAnims") : "";
   note.textContent = why;
   note.classList.toggle("hidden", !why);
   // filter chips: only the kinds this clip list has
   const families = new Set(clips.map((c) => previewFamily(c.name)));
   if (its.length) families.add("interactions");
   if (previewFilter !== "all" && !families.has(previewFilter)) previewFilter = "all";
-  const chips = [...PREVIEW_FAMILIES.map(([id, label]) => [id, label]), ["other", "其他"], ["interactions", `互动（${its.length}）`]]
+  const chips = [...PREVIEW_FAMILIES.map(([id, labelKey]) => [id, t(labelKey)]), ["other", t("previews.familyOther")], ["interactions", t("previews.familyInteractions", { n: its.length })]]
     .filter(([id]) => id === "all" || families.has(id));
   $("previews-filters").replaceChildren(...(clips.length ? chips : []).map(([id, label]) => {
     const b = document.createElement("button");
@@ -3963,25 +5153,30 @@ function rebuildPreviews() {
     b.setAttribute("aria-pressed", String(id === previewFilter));
     return b;
   }));
-  const itItems = its.map((it) => ({ kind: "it", key: `it:${it.id}`, it, label: `${it.kind === "victory" ? "🏆" : "☕"} ${cafeLabel(it, src.file)}` }))
+  const itItems = its.map((it) => ({ kind: "it", key: `it:${it.id}`, it, label: cafeClipLabel(it, src.file) }))
     .sort((a, b) => a.label.localeCompare(b.label));
   const clipItems = clips.filter((c) => previewFilter === "all" || previewFamily(c.name) === previewFilter)
     .map((clip) => ({ kind: "clip", key: clip.name, clip, label: zhClip(clip.name, furnitureZh) }));
   const items = previewFilter === "interactions" ? itItems : previewFilter === "all" ? [...clipItems, ...itItems] : clipItems;
   const total = clips.length + its.length;
-  $("previews-count").textContent = clips.length || its.length ? `${items.length}${items.length !== total ? ` / 共 ${total}` : ""}` : "";
+  $("previews-count").textContent = clips.length || its.length ? (items.length !== total ? t("previews.countOf", { shown: items.length, total }) : String(items.length)) : "";
   previewTiles = items.map((item) => {
     const el = document.createElement("button");
     el.type = "button";
     el.className = "preview-tile";
     if (item.kind === "clip") el.dataset.clip = item.clip.name;
     else el.dataset.interaction = item.it.id;
-    el.title = item.kind === "clip" ? `播放 ${item.label}` : `打开 ${item.label}`;
+    el.title = item.kind === "clip" ? t("previews.playTile", { label: item.label }) : t("previews.openTile", { label: item.label });
     const view = document.createElement("span");
     view.className = "preview-view";
     const cv = document.createElement("canvas");
     const status = document.createElement("span");
     status.className = "preview-status";
+    if (item.kind === "it") {
+      const state = previewInteractions.get(item.it.id);
+      if (state?.loading) status.textContent = t("previews.loading");
+      else if (state?.error) status.textContent = t("previews.loadFailed");
+    }
     view.append(cv, status);
     const name = document.createElement("span");
     name.className = "preview-name";
@@ -4080,7 +5275,7 @@ function loadPreviewInteraction(tile) {
   previewLoading = true;
   const key = previewFramingKey, id = tile.it.id;
   previewInteractions.set(id, { loading: true });
-  tile.status.textContent = "加载中…";
+  tile.status.textContent = t("previews.loading");
   buildPreviewInteraction(tile.it).then((pc) => {
     if (key !== previewFramingKey || previewInteractions.get(id)?.loading !== true) {
       // the model or motion changed meanwhile
@@ -4089,11 +5284,11 @@ function loadPreviewInteraction(tile) {
       return;
     }
     previewInteractions.set(id, pc);
-    for (const t of previewTiles) if (t.kind === "it" && t.it.id === id) { t.status.textContent = ""; t.drawnAt = -Infinity; }
+    for (const pt of previewTiles) if (pt.kind === "it" && pt.it.id === id) { pt.status.textContent = ""; pt.drawnAt = -Infinity; }
   }, (e) => {
     console.warn(`[previews] ${id}: ${e.message}`);
     if (key === previewFramingKey) previewInteractions.set(id, { error: true });
-    for (const t of previewTiles) if (t.kind === "it" && t.it.id === id) t.status.textContent = "加载失败";
+    for (const pt of previewTiles) if (pt.kind === "it" && pt.it.id === id) pt.status.textContent = t("previews.loadFailed");
   }).finally(() => { previewLoading = false; });
 }
 // While an interaction is open in the main view, tiles are drawn without it: its parts are hidden and the student
@@ -4163,8 +5358,10 @@ function previewFramingFor(tile) {
       && !(o.morphTargetInfluences?.length === 1 && o.morphTargetInfluences[0] > 0.999) && shown(o);
     for (const root of [model.root, ...cafeLook().puppets.map((p) => p.root)]) root.traverse((o) => {
       if (!body(o)) return;
-      const pos = o.geometry.attributes.position, stride = Math.max(1, Math.floor(pos.count / 800));
-      for (let i = 0; i < pos.count; i += stride) {
+      const pos = o.geometry.attributes.position, used = drawnVertices(o.geometry), count = used ? used.length : pos.count;
+      const stride = Math.max(1, Math.floor(count / 800));
+      for (let k = 0; k < count; k += stride) {
+        const i = used ? used[k] : k;
         v.fromBufferAttribute(pos, i);
         if (o.isSkinnedMesh) o.applyBoneTransform(i, v);
         box.expandByPoint(v.applyMatrix4(o.matrixWorld));
@@ -4213,6 +5410,10 @@ function drawPreviews(now) {
   const cr = canvas.getBoundingClientRect(), pr = $("previews").getBoundingClientRect();
   const savedRes = outlineUniforms.uRes.value.clone(), savedWidth = outlineUniforms.uWidth.value;
   const savedGround = ground.visible, savedShadowUpdate = renderer.shadowMap.autoUpdate;
+  const savedBackground = scene.background, savedBackdrop = backdrop.quad.visible, savedEnv = envRoot.visible;
+  scene.background = bgColour;           // tiles keep the plain background colour (no image, no environment),
+  backdrop.quad.visible = false;
+  envRoot.visible = false;
   ground.visible = false;                // no ground shadow in the tiles,
   renderer.shadowMap.autoUpdate = false; // and no shadow pass per tile
   const speed = Number($("speed").value) || 1, px = renderer.getPixelRatio();
@@ -4256,6 +5457,9 @@ function drawPreviews(now) {
   outlineUniforms.uRes.value.copy(savedRes);
   outlineUniforms.uWidth.value = savedWidth;
   ground.visible = savedGround;
+  scene.background = savedBackground;
+  backdrop.quad.visible = savedBackdrop;
+  envRoot.visible = savedEnv;
   renderer.shadowMap.autoUpdate = savedShadowUpdate;
   renderer.setScissorTest(false);
   step(0); // the main pose back
@@ -4310,6 +5514,7 @@ renderer.setAnimationLoop(() => {
   const t0 = performance.now();
   if (model) {
     if (playing && !scrubbing) step(dt * Number($("speed").value));
+    if (playing && env?.mixer) env.mixer.update(dt * Number($("speed").value));
     if (action && ++uiTick % 4 === 0) {
       const dur = action.getClip().duration || 1;
       const t = action.time % (dur + 1e-6);
@@ -4335,6 +5540,26 @@ renderer.setAnimationLoop(() => {
   }
   const t3 = performance.now();
   perfFrame(t3, t1 - t0 + (t3 - t2), t2 - t1);
+});
+
+onLangChange(() => {
+  syncPickHint();
+  syncPlayButton();
+  syncStorageText();
+  renderList();
+  applyFurniture();
+  if (model) {
+    const prevMouth = $("mouth").value;
+    setupMouthMenu();
+    if ([...$("mouth").options].some((o) => o.value === prevMouth)) $("mouth").value = prevMouth;
+    syncHaloOptions();
+    syncHeadgearOptions();
+    updateChips();
+    fillAnimOptions();
+    syncCafeOptions();
+  } else if (previewsOpen()) {
+    rebuildPreviews();
+  }
 });
 
 // 不用顶层 await：旧内核（微信/QQ 内置浏览器、老版 WebView）遇到模块里的顶层 await 会直接
@@ -4426,3 +5651,4 @@ if (prefetchBtn) {
     }
   });
 }
+

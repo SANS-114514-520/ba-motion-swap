@@ -1,6 +1,8 @@
 // Export dialog: PNG (still), APNG, GIF, animated WebP and WebM, rendered frame by frame off screen.
 // Loaded on demand by app.js; talks to the viewer only through the `renderer` bridge it is given.
 
+import { t, onLangChange } from "./i18n.js";
+
 const GIFENC = "https://cdn.jsdelivr.net/npm/gifenc@1.0.3/+esm";
 const STORE_KEY = "ba-viewer-export";
 
@@ -12,15 +14,15 @@ const MOBILE_FRAME_CAP = 360;   // 单次导出的帧数上限
 const MIN_YIELD_MS = 50;
 
 const FORMATS = [
-  { id: "png", label: "PNG", sub: "图片", anim: false, ext: "png" },
-  { id: "apng", label: "APNG", sub: "动态", anim: true, ext: "png" },
-  { id: "gif", label: "GIF", sub: "动态", anim: true, ext: "gif" },
-  { id: "webp", label: "WebP", sub: "动态", anim: true, ext: "webp" },
-  { id: "webm", label: "WebM", sub: "视频", anim: true, ext: "webm" },
+  { id: "png", label: "PNG", subKey: "export.subImage", anim: false, ext: "png" },
+  { id: "apng", label: "APNG", subKey: "export.subAnimated", anim: true, ext: "png" },
+  { id: "gif", label: "GIF", subKey: "export.subAnimated", anim: true, ext: "gif" },
+  { id: "webp", label: "WebP", subKey: "export.subAnimated", anim: true, ext: "webp" },
+  { id: "webm", label: "WebM", subKey: "export.subVideo", anim: true, ext: "webm" },
 ];
 const SIZES = [512, 768, 1024, 1440, 1920, 2560, 3840];
 // "model": the image takes the model's own shape, cropped to it (over every exported frame) plus padding
-const ASPECTS = [["viewport", "视口"], ["model", "模型（裁切）"], ["1:1", "1:1"], ["4:5", "4:5"], ["9:16", "9:16"], ["16:9", "16:9"]];
+const ASPECTS = [["viewport", "export.aspectViewport"], ["model", "export.aspectModel"], ["1:1", null], ["4:5", null], ["9:16", null], ["16:9", null]];
 const ASPECT_VALUE = { "1:1": 1, "4:5": 4 / 5, "9:16": 9 / 16, "16:9": 16 / 9 };
 const FPS = [10, 12, 15, 20, 24, 25, 30, 50, 60];
 // GIF 的帧间隔以 1/100 秒为单位，小于 2cs（20ms）的帧浏览器会当成 100ms 播，
@@ -63,9 +65,9 @@ function detectCaps() {
   return capsPromise;
 }
 const unsupportedReason = (id, caps) => ({
-  webp: !caps.webp && "此浏览器无法编码 WebP 图片。",
-  apng: !caps.apng && "此浏览器无法压缩 PNG 数据。",
-  webm: !caps.webm && "此浏览器无法编码视频（需要 WebCodecs）。",
+  webp: !caps.webp && t("export.unsupWebp"),
+  apng: !caps.apng && t("export.unsupApng"),
+  webm: !caps.webm && t("export.unsupWebm"),
 })[id] || "";
 const alphaSupport = (id, caps) => (id === "webm" ? caps.webmAlpha : true); // GIF: 1-bit
 
@@ -96,6 +98,10 @@ export async function openExport(bridge) {
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
+onLangChange(() => {
+  if (dialog?.open && !abortCtl && dialog.querySelector("form")) renderForm();
+});
+
 function renderForm() {
   const fmt = FORMATS.find((f) => f.id === settings.format);
   const info = lastInfo;
@@ -104,42 +110,42 @@ function renderForm() {
   dialog.innerHTML = `
   <form method="dialog" class="export-form">
     <header class="export-head">
-      <h2 id="export-title">导出</h2>
-      <button type="button" class="icon-btn" data-act="close" aria-label="关闭">✕</button>
+      <h2 id="export-title">${esc(t("export.title"))}</h2>
+      <button type="button" class="icon-btn" data-act="close" aria-label="${esc(t("common.close"))}">✕</button>
     </header>
     <p class="export-sub">${esc(info.base)}</p>
     <fieldset class="export-formats">
-      <legend class="sr-only">格式</legend>
+      <legend class="sr-only">${esc(t("export.formatLegend"))}</legend>
       ${FORMATS.map((f) => {
         const why = unsupportedReason(f.id, caps);
         return `<label class="export-format${why ? " disabled" : ""}" title="${esc(why)}">
           <input type="radio" name="format" value="${f.id}" ${f.id === fmt.id ? "checked" : ""} ${why ? "disabled" : ""}>
-          <span class="fmt-name">${f.label}</span><span class="fmt-sub">${why ? "此环境不支持" : f.sub}</span>
+          <span class="fmt-name">${f.label}</span><span class="fmt-sub">${esc(why ? t("export.notSupported") : t(f.subKey))}</span>
         </label>`;
       }).join("")}
     </fieldset>
     <div class="export-grid">
-      <label class="field">尺寸（最长边）
+      <label class="field">${esc(t("export.size"))}
         <select name="size">${SIZES.map((v) => `<option value="${v}" ${v === settings[sizeKey] ? "selected" : ""}>${v} px</option>`).join("")}</select>
       </label>
-      <label class="field">宽高比
-        <select name="aspect">${ASPECTS.map(([v, l]) => `<option value="${v}" ${v === settings.aspect ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <label class="field">${esc(t("export.aspect"))}
+        <select name="aspect">${ASPECTS.map(([v, k]) => `<option value="${v}" ${v === settings.aspect ? "selected" : ""}>${esc(k ? t(k) : v)}</option>`).join("")}</select>
       </label>
       ${settings.aspect === "model" ? `
-      <label class="field">裁切范围
+      <label class="field">${esc(t("export.cropTo"))}
         <select name="crop">
-          <option value="model" ${settings.crop !== "view" ? "selected" : ""}>整个模型</option>
-          <option value="view" ${settings.crop === "view" ? "selected" : ""}>当前视野</option>
+          <option value="model" ${settings.crop !== "view" ? "selected" : ""}>${esc(t("export.cropModel"))}</option>
+          <option value="view" ${settings.crop === "view" ? "selected" : ""}>${esc(t("export.cropView"))}</option>
         </select>
       </label>` : `
-      <label class="field">取景
+      <label class="field">${esc(t("export.framing"))}
         <select name="framing">
-          <option value="fit" ${settings.framing === "fit" ? "selected" : ""}>适配模型</option>
-          <option value="view" ${settings.framing === "view" ? "selected" : ""}>当前视角</option>
+          <option value="fit" ${settings.framing === "fit" ? "selected" : ""}>${esc(t("export.framingFit"))}</option>
+          <option value="view" ${settings.framing === "view" ? "selected" : ""}>${esc(t("export.framingView"))}</option>
         </select>
       </label>`}
       ${settings.framing === "fit" || settings.aspect === "model" ? `
-      <label class="field">留白
+      <label class="field">${esc(t("export.padding"))}
         <select name="padding">${[0, 4, 8, 15, 25].map((v) => `<option value="${v}" ${v === settings.padding ? "selected" : ""}>${v}%</option>`).join("")}</select>
       </label>` : ""}
       ${fmt.anim ? `
@@ -153,32 +159,32 @@ function renderForm() {
         </select>
       </label>` : ""}
       ${fmt.id === "gif" ? `
-      <label class="field">颜色数
+      <label class="field">${esc(t("export.colors"))}
         <select name="colors">${[256, 128, 64].map((v) => `<option value="${v}" ${v === settings.colors ? "selected" : ""}>${v}</option>`).join("")}</select>
       </label>` : ""}
       ${fmt.id === "webp" || fmt.id === "webm" ? `
-      <label class="field">质量 <span class="q-val">${settings.quality}</span>
+      <label class="field"><span>${esc(t("export.quality"))} <span class="q-val">${settings.quality}</span></span>
         <input type="range" name="quality" min="10" max="100" step="5" value="${settings.quality}">
       </label>` : ""}
     </div>
     ${fmt.anim ? `
     <div class="export-range">
-      <label class="field">起点（秒）<input type="number" name="start" min="0" max="${info.duration.toFixed(2)}" step="0.01" value="${range.start.toFixed(2)}"></label>
-      <label class="field">终点（秒）<input type="number" name="end" min="0" max="${info.duration.toFixed(2)}" step="0.01" value="${range.end.toFixed(2)}"></label>
-      <button type="button" class="btn subtle small" data-act="whole">整段</button>
-    </div>` : `<p class="export-note">截取当前帧（${info.time.toFixed(2)} 秒，取自 ${esc(info.clip || "当前姿势")}）。</p>`}
+      <label class="field">${esc(t("export.start"))}<input type="number" name="start" min="0" max="${info.duration.toFixed(2)}" step="0.01" value="${range.start.toFixed(2)}"></label>
+      <label class="field">${esc(t("export.end"))}<input type="number" name="end" min="0" max="${info.duration.toFixed(2)}" step="0.01" value="${range.end.toFixed(2)}"></label>
+      <button type="button" class="btn subtle small" data-act="whole">${esc(t("export.wholeClip"))}</button>
+    </div>` : `<p class="export-note">${esc(t("export.captureNote", { time: info.time.toFixed(2), clip: info.clip || t("export.thePose") }))}</p>`}
     <div class="export-checks">
-      <label class="check ${alphaOk ? "" : "disabled"}" title="${alphaOk ? "" : "此浏览器无法编码透明视频。"}">
+      <label class="check ${alphaOk ? "" : "disabled"}" title="${alphaOk ? "" : esc(t("export.unsupAlphaVideo"))}">
         <input type="checkbox" name="transparent" ${settings.transparent && alphaOk ? "checked" : ""} ${alphaOk ? "" : "disabled"}>
-        透明背景${fmt.id === "gif" ? " <small>（1 位）</small>" : ""}
+        ${esc(t("export.transparent"))}${fmt.id === "gif" ? ` <small>${esc(t("export.oneBit"))}</small>` : ""}
       </label>
-      <label class="check"><input type="checkbox" name="shadow" ${settings.shadow ? "checked" : ""}> 地面阴影</label>
+      <label class="check"><input type="checkbox" name="shadow" ${settings.shadow ? "checked" : ""}> ${esc(t("export.shadow"))}</label>
     </div>
     <p class="export-summary" aria-live="polite"></p>
     <footer class="export-actions">
-      <button type="button" class="btn subtle" data-act="close">取消</button>
-      ${fmt.id === "png" && navigator.clipboard?.write && window.ClipboardItem ? `<button type="button" class="btn subtle" data-act="copy">复制图片</button>` : ""}
-      <button type="submit" class="btn" data-act="save">保存</button>
+      <button type="button" class="btn subtle" data-act="close">${esc(t("export.cancel"))}</button>
+      ${fmt.id === "png" && navigator.clipboard?.write && window.ClipboardItem ? `<button type="button" class="btn subtle" data-act="copy">${esc(t("export.copy"))}</button>` : ""}
+      <button type="submit" class="btn" data-act="save">${esc(t("export.save"))}</button>
     </footer>
   </form>`;
   bindForm();
@@ -293,11 +299,11 @@ function bindForm() {
 function showProgress(text) {
   dialog.innerHTML = `
   <div class="export-progress">
-    <h2 id="export-title">正在导出…</h2>
+    <h2 id="export-title">${esc(t("export.exporting"))}</h2>
     <p class="export-sub">${esc(lastInfo.base)}</p>
     <div class="bar"><div class="export-bar-fill"></div></div>
     <p class="export-status">${esc(text)}</p>
-    <footer class="export-actions"><button type="button" class="btn subtle" data-act="abort">取消</button></footer>
+    <footer class="export-actions"><button type="button" class="btn subtle" data-act="abort">${esc(t("export.cancel"))}</button></footer>
   </div>`;
   dialog.querySelector('[data-act="abort"]').addEventListener("click", () => abortCtl?.abort());
 }
@@ -318,7 +324,7 @@ async function run(mode) {
   const transparent = s.transparent && alphaSupport(fmt.id, caps);
   abortCtl = new AbortController();
   const signal = abortCtl.signal;
-  showProgress("准备中…");
+  showProgress(t("export.preparing"));
   await nextFrame();
   const fitTimes = fmt.anim ? frameTimes(s) : [lastInfo.time];
   renderer.begin({
@@ -328,7 +334,7 @@ async function run(mode) {
   let blob = null;
   try {
     if (fmt.id === "png") {
-      setProgress(0.5, "渲染中…");
+      setProgress(0.5, t("export.rendering"));
       blob = await rgbaToBlob(renderer.frame(lastInfo.time), w, h, "image/png");
     } else {
       const times = frameTimes(s);
@@ -340,9 +346,9 @@ async function run(mode) {
     abortCtl = null;
     if (e.name === "AbortError") { renderForm(); return; }
     console.error(e);
-    dialog.innerHTML = `<div class="export-progress"><h2 id="export-title">导出失败</h2>
+    dialog.innerHTML = `<div class="export-progress"><h2 id="export-title">${esc(t("export.failed"))}</h2>
       <p class="export-status">${esc(e.message || e)}</p>
-      <footer class="export-actions"><button type="button" class="btn" data-act="back">返回</button></footer></div>`;
+      <footer class="export-actions"><button type="button" class="btn" data-act="back">${esc(t("export.back"))}</button></footer></div>`;
     dialog.querySelector('[data-act="back"]').addEventListener("click", renderForm);
     return;
   }
@@ -351,19 +357,19 @@ async function run(mode) {
   if (mode === "copy") {
     try {
       await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-      setProgress(1, "已复制到剪贴板。");
+      setProgress(1, t("export.copiedMsg"));
     } catch (e) {
-      setProgress(1, `复制失败：${e.message}`);
+      setProgress(1, t("export.copyFailed", { err: e.message }));
     }
   } else {
     download(blob, `${lastInfo.base}.${fmt.ext}`);
-    setProgress(1, `已保存 ${fmtSize(blob.size)}。`);
+    setProgress(1, t("export.savedMsg", { size: fmtSize(blob.size) }));
   }
   const actions = dialog.querySelector(".export-actions");
-  actions.innerHTML = `<button type="button" class="btn subtle" data-act="again">再导出一个</button><button type="button" class="btn" data-act="done">完成</button>`;
+  actions.innerHTML = `<button type="button" class="btn subtle" data-act="again">${esc(t("export.again"))}</button><button type="button" class="btn" data-act="done">${esc(t("export.done"))}</button>`;
   actions.querySelector('[data-act="again"]').addEventListener("click", renderForm);
   actions.querySelector('[data-act="done"]').addEventListener("click", () => dialog.close());
-  dialog.querySelector("#export-title").textContent = mode === "copy" ? "已复制" : "已导出";
+  dialog.querySelector("#export-title").textContent = mode === "copy" ? t("export.copiedTitle") : t("export.exportedTitle");
 }
 
 const fmtSize = (b) => (b > 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`);
@@ -387,18 +393,12 @@ function rgbaToBlob(px, w, h, type, quality) {
 }
 
 // render every frame, reporting progress; calls onFrame(rgba, index)
-async function renderFrames(times, signal, onFrame, from = 0, share = 1, label = "渲染帧") {
-  let lastYield = 0;
+async function renderFrames(times, signal, onFrame, from = 0, share = 1, labelKey = "export.renderingFrame") {
   for (let i = 0; i < times.length; i++) {
     aborted(signal);
     await onFrame(renderer.frame(times[i]), i);
-    setProgress(from + (share * (i + 1)) / times.length, `${label} ${i + 1} / ${times.length}`);
-    // 渲染 + 编码已经超过 10ms 就不必再等一帧，否则每帧都要多花 16ms
-    const now = performance.now();
-    if (now - lastYield >= MIN_YIELD_MS) {
-      await nextFrame();
-      lastYield = performance.now();
-    }
+    setProgress(from + (share * (i + 1)) / times.length, t(labelKey, { i: i + 1, n: times.length }));
+    await nextFrame();
   }
 }
 
@@ -546,7 +546,7 @@ function openGifEncoder(w, h, { transparent, transparentIndex, palette }) {
 }
 
 async function encodeGIF({ times, w, h, s, transparent, signal }) {
-  setProgress(0, "正在加载 GIF 编码器…");
+  setProgress(0, t("export.loadingGif"));
   const { GIFEncoder, quantize } = await import(GIFENC);
   const format = transparent ? "rgba4444" : "rgb565";
   // one shared palette from ~16 frames across the clip, so colours don't flicker between frames
@@ -560,7 +560,7 @@ async function encodeGIF({ times, w, h, s, transparent, signal }) {
       const i = (y * w + x) * 4;
       samples.push(px[i], px[i + 1], px[i + 2], px[i + 3]);
     }
-  }, 0, 0.15, "Building palette");
+  }, 0, 0.15, "export.buildingPalette");
   const palette = quantize(new Uint8Array(samples), s.colors, { format, oneBitAlpha: transparent, clearAlpha: transparent });
   const transparentIndex = transparent ? Math.max(0, palette.findIndex((c) => c[3] === 0)) : 0;
   const unit = 100 / s.fps; // in 1/100 s
@@ -733,7 +733,7 @@ async function encodeWebM({ times, w, h, s, transparent, signal }) {
       }
       while (enc.encodeQueueSize > 4 || (encA && encA.encodeQueueSize > 4)) await new Promise((r) => setTimeout(r, 5));
     });
-    setProgress(1, "正在完成视频…");
+    setProgress(1, t("export.finishingVideo"));
     await enc.flush();
     await encA?.flush();
     if (failure) throw failure;
