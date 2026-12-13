@@ -2,7 +2,7 @@ import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "./vendor/addons/environments/RoomEnvironment.js";
-import { zhClip } from "./labels-zh.js?v=mxlvwc9h";
+import { zhClip } from "./labels-zh.js?v=mxlwfzsf";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -190,14 +190,14 @@ const mirrorList = (path) => {
     `https://ghproxy.net/${raw}`,
   ];
 };
-const namesZh = await fetch("./names-zh.json?v=mxlvwc9h").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
-const furnitureZh = await fetch("./furniture-zh.json?v=mxlvwc9h").then((r) => r.json()).catch(() => ({}));
+const namesZh = await fetch("./names-zh.json?v=mxlwfzsf").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
+const furnitureZh = await fetch("./furniture-zh.json?v=mxlwfzsf").then((r) => r.json()).catch(() => ({}));
 // 学院表：{ base 名: millennium|trinity|... }，由 tools/build-schools-zh.mjs 用古书馆 kivo.wiki 的学生数据生成
-const schoolsZh = await fetch("./schools-zh.json?v=mxlvwc9h").then((r) => r.json()).catch(() => ({}));
+const schoolsZh = await fetch("./schools-zh.json?v=mxlwfzsf").then((r) => r.json()).catch(() => ({}));
 // 站点自托管清单：本部署的 models/ 目录里实际带了哪些文件（由 tools/sync-v3.mjs 生成）。
 // 只有出现在这个清单里的模型才会先尝试同源下载，避免每个模型都吃一次 404。
 // 历史上这个文件是纯数组，新脚本写成 { base, files }，两种都认。
-const hostedList = await fetch("./models-hosted.json?v=mxlvwc9h")
+const hostedList = await fetch("./models-hosted.json?v=mxlwfzsf")
   .then((r) => (r.ok ? r.json() : []))
   .catch(() => []);
 const hostedModels = new Set(Array.isArray(hostedList) ? hostedList : (hostedList?.files ?? []));

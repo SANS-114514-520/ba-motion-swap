@@ -3,8 +3,8 @@
 //   1. 装 SW 时把「外壳」小文件缓存下来（约 200 KB），断网也能打开界面；
 //   2. vendor（three.js）和图标第一次用到时再顺手缓存，之后秒开；
 //   3. 用户点「离线保存」时，把 vendor + 全部图标 + 外壳一次性抓全，之后整个站可离线使用。
-// 版本号由构建脚本替换（mxlvwc9h），发新版时 activate 会清掉旧缓存。
-const VERSION = "mxlvwc9h";
+// 版本号由构建脚本替换（mxlwfzsf），发新版时 activate 会清掉旧缓存。
+const VERSION = "mxlwfzsf";
 const CACHE = "ba-shell-" + VERSION;
 const META = "ba-offline-meta";
 
