@@ -1,4 +1,4 @@
-// UI internationalisation (English, Simplified Chinese, Traditional Chinese, Japanese, Korean).
+﻿// UI internationalisation (English, Simplified Chinese, Traditional Chinese, Japanese, Korean).
 // Keeps student, variant, and furniture names in English while translating all menus, controls, dialogs, and status messages.
 
 export const LANG_KEY = "ba-viewer-lang";
@@ -102,6 +102,12 @@ const STRINGS = {
     "list.emptySearch": "No matches.",
     "storage.downloaded": ({ n }) => `${n} downloaded`,
     "storage.clearAll": "Clear downloads",
+    "offline.button": "Save offline",
+    "offline.tip": "Download the whole page (scripts, icons, models you already have) so it opens without a network.",
+    "offline.doing": "Saving {done}/{total}",
+    "offline.done": "Saved — the page now works offline",
+    "offline.ready": "Offline ready",
+    "offline.unsupported": "This browser cannot cache the page offline",
 
     // Stage & overlays
     "side.showAria": "Show student list",
@@ -431,6 +437,12 @@ const STRINGS = {
     "list.tagMotion": "动作",
     "list.saved": "已缓存",
     "list.shownCount": ({ n }) => `显示 ${n} 项`,
+    "offline.button": "离线保存",
+    "offline.tip": "把脚本、图标和已下载的模型存到本机，断网也能打开。",
+    "offline.doing": "正在保存 {done}/{total}",
+    "offline.done": "已保存，断网也能打开",
+    "offline.ready": "离线可用",
+    "offline.unsupported": "这个浏览器不支持离线缓存",
     "list.studentsCount": ({ n }) => `${n} 名角色`,
     "list.emptyDownloaded": "暂无已下载的模型。",
     "list.emptyFiltered": "没有符合筛选条件的角色。",
@@ -765,6 +777,12 @@ const STRINGS = {
     "list.emptySearch": "沒有符合的結果。",
     "storage.downloaded": ({ n }) => `已下載 ${n} 個`,
     "storage.clearAll": "清除快取",
+    "offline.button": "離線保存",
+    "offline.tip": "把腳本、圖示和下載過的模型存到本機，斷網也能開啟。",
+    "offline.doing": "正在保存 {done}/{total}",
+    "offline.done": "已保存，斷網也能開啟",
+    "offline.ready": "離線可用",
+    "offline.unsupported": "這個瀏覽器不支援離線快取",
 
     "side.showAria": "顯示學生清單",
     "side.openBtn": "學生清單",
@@ -1093,6 +1111,12 @@ const STRINGS = {
     "list.emptySearch": "一致する結果がありません。",
     "storage.downloaded": ({ n }) => `${n} 件保存済み`,
     "storage.clearAll": "キャッシュ削除",
+    "offline.button": "オフライン保存",
+    "offline.tip": "スクリプト・アイコン・保存済みモデルを端末に保存し、通信なしで開けるようにします。",
+    "offline.doing": "保存中 {done}/{total}",
+    "offline.done": "保存完了。通信なしで開けます",
+    "offline.ready": "オフライン対応",
+    "offline.unsupported": "このブラウザはオフライン保存に未対応です",
 
     "side.showAria": "生徒一覧を表示",
     "side.openBtn": "生徒一覧",
@@ -1415,6 +1439,12 @@ const STRINGS = {
     "list.tagMotion": "모션",
     "list.saved": "저장됨",
     "list.shownCount": ({ n }) => `${n}명 표시됨`,
+    "offline.button": "오프라인 저장",
+    "offline.tip": "스크립트·아이콘·받은 모델을 기기에 저장해 네트워크 없이 엽니다.",
+    "offline.doing": "저장 중 {done}/{total}",
+    "offline.done": "저장 완료 — 네트워크 없이 열 수 있습니다",
+    "offline.ready": "오프라인 사용 가능",
+    "offline.unsupported": "이 브라우저는 오프라인 저장을 지원하지 않습니다",
     "list.studentsCount": ({ n }) => `${n}명`,
     "list.emptyDownloaded": "아직 다운로드된 모델이 없습니다.",
     "list.emptyFiltered": "필터 조건에 맞는 학생이 없습니다.",
