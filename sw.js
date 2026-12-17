@@ -1,11 +1,13 @@
 // 蔚蓝档案动作互换 · 离线壳（Service Worker）
 // 三件事：
 //   1. 装 SW 时把「外壳」小文件缓存下来（约 200 KB），断网也能打开界面；
-//   2. vendor（three.js）和图标第一次用到时再顺手缓存，之后秒开；
+//   2. 图标、vendor 按需缓存：图标跨版本保留（换版本不用重下几百张图），vendor 跟着版本走；
 //   3. 用户点「离线保存」时，把 vendor + 全部图标 + 外壳一次性抓全，之后整个站可离线使用。
-// 版本号由构建脚本替换（mxlwfzsf），发新版时 activate 会清掉旧缓存。
-const VERSION = "mxlwfzsf";
+// 模型文件（/models/、/m/）不归 SW 管：app.js 自己把它们存在 ba-models-v1 里，避免双份占用。
+// 版本号由构建脚本替换（mxrmc5hs），发新版时 activate 会清掉旧外壳缓存。
+const VERSION = "mxrmc5hs";
 const CACHE = "ba-shell-" + VERSION;
+const ASSETS = "ba-assets-v1";
 const META = "ba-offline-meta";
 
 // 首屏真正用到的小文件
@@ -51,11 +53,15 @@ async function put(cache, path, res) {
   return res;
 }
 
-async function fetchInto(cache, path) {
+async function fetchInto(cache, path, skipExisting = false) {
+  const key = keyOf(path);
+  if (skipExisting) {
+    try { if (await cache.match(key, { ignoreSearch: true })) return true; } catch {}
+  }
   // no-cache：别被 HTTP 缓存里的旧版本糊弄
-  const res = await fetch(new Request(keyOf(path), { cache: "no-cache" })).catch(() => null);
+  const res = await fetch(new Request(key, { cache: "no-cache" })).catch(() => null);
   if (!res || !res.ok) return false;
-  try { await cache.put(keyOf(path), res.clone()); } catch { return false; }
+  try { await cache.put(key, res.clone()); } catch { return false; }
   return true;
 }
 
@@ -75,28 +81,26 @@ self.addEventListener("activate", (event) => {
   })());
 });
 
-// 并发受限的全量抓取（图标有三百多个，一次全放出去会拖死手机）
-async function fetchMany(paths, cache, onProgress) {
+// 并发受限的全量抓取（图标有三百多个，一次全放出去会拖死手机；桌面端可以多来几条）
+async function fetchMany(items, onProgress) {
   let cursor = 0, done = 0, failed = 0;
-  const workers = Array.from({ length: 6 }, async () => {
-    while (cursor < paths.length) {
-      const path = paths[cursor++];
-      const ok = await fetchInto(cache, path).catch(() => false);
+  const conc = (self.navigator?.hardwareConcurrency || 4) >= 8 ? 12 : 8;
+  const workers = Array.from({ length: Math.min(conc, items.length) }, async () => {
+    while (cursor < items.length) {
+      const it = items[cursor++];
+      const ok = await fetchInto(it.cache, it.path, true).catch(() => false);
       if (!ok) failed++;
       done++;
-      if (onProgress) onProgress(done, failed);
+      if (onProgress && (done % 4 === 0 || done === items.length)) onProgress(done, failed);
     }
   });
   await Promise.all(workers);
-  return { done, failed, total: paths.length };
+  return { done, failed, total: items.length };
 }
 
 async function iconPaths() {
   try {
-    const cache = await caches.open(CACHE);
-    const hit = (await cache.match(keyOf("./models.json"), { ignoreSearch: true })) ||
-      (await fetch(keyOf("./models.json")));
-    const data = await hit.json();
+    const data = await fetch(keyOf("./models.json")).then((r) => r.json());
     const ids = [...new Set((data.models ?? []).map((m) => m.icon).filter((n) => typeof n === "number"))];
     return ids.map((id) => `./icons/${id}.webp`);
   } catch {
@@ -110,19 +114,22 @@ self.addEventListener("message", (event) => {
   const port = event.ports?.[0];
   const send = (msg) => (port ? port.postMessage(msg) : event.source?.postMessage(msg));
   event.waitUntil((async () => {
-    const cache = await caches.open(CACHE);
+    const shell = await caches.open(CACHE);
+    const assets = await caches.open(ASSETS);
     const icons = await iconPaths();
-    const all = [...VENDOR, ...icons];
-    send({ type: "progress", done: 0, failed: 0, total: all.length + CORE.length });
-    let base = 0;
-    await fetchMany(CORE, cache, (d, f) => send({ type: "progress", done: d, failed: f, total: all.length + CORE.length }));
-    base = CORE.length;
-    const res = await fetchMany(all, cache, (d, f) => send({ type: "progress", done: base + d, failed: f, total: CORE.length + all.length }));
+    const items = [
+      ...CORE.map((path) => ({ cache: shell, path })),
+      ...VENDOR.map((path) => ({ cache: shell, path })),
+      ...icons.map((path) => ({ cache: assets, path })),
+    ];
+    const total = items.length;
+    send({ type: "progress", done: 0, failed: 0, total });
+    const res = await fetchMany(items, (d, f) => send({ type: "progress", done: d, failed: f, total }));
     try {
       const meta = await caches.open(META);
       await meta.put(keyOf("./ready"), new Response(JSON.stringify({ at: Date.now(), icons: icons.length, failed: res.failed }), { headers: { "content-type": "application/json" } }));
     } catch {}
-    send({ type: "done", done: CORE.length + res.done, failed: res.failed, total: CORE.length + all.length });
+    send({ type: "done", done: res.done, failed: res.failed, total });
   })());
 });
 
@@ -155,12 +162,17 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // 模型 / 图标 / vendor / 场景资源：缓存优先，顺手补缓存
   const p = url.pathname;
-  const isAsset = /\/vendor\//.test(p) || /\/icons\//.test(p) || /\/models\//.test(p) || /\/m\//.test(p) || /\/furniture\//.test(p);
-  if (isAsset) {
+  // 模型文件：交给 app.js 的 ba-models-v1 缓存，不在 SW 里再存一份
+  if (/\/models\//.test(p) || /\/m\//.test(p)) return;
+
+  // 图标：跨版本保留的持久缓存；vendor / 家具：跟着外壳版本走
+  const isIcon = /\/icons\//.test(p);
+  const isOther = /\/vendor\//.test(p) || /\/furniture\//.test(p);
+  if (isIcon || isOther) {
+    const cacheName = isIcon ? ASSETS : CACHE;
     event.respondWith((async () => {
-      const cache = await caches.open(CACHE);
+      const cache = await caches.open(cacheName);
       const hit = await cache.match(req, { ignoreSearch: true });
       if (hit) return hit;
       try {

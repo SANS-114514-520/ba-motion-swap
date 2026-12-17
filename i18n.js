@@ -1,4 +1,4 @@
-﻿// UI internationalisation (English, Simplified Chinese, Traditional Chinese, Japanese, Korean).
+// UI internationalisation (English, Simplified Chinese, Traditional Chinese, Japanese, Korean).
 // Keeps student, variant, and furniture names in English while translating all menus, controls, dialogs, and status messages.
 
 export const LANG_KEY = "ba-viewer-lang";
@@ -106,6 +106,8 @@ const STRINGS = {
     "offline.tip": "Download the whole page (scripts, icons, models you already have) so it opens without a network.",
     "offline.doing": "Saving {done}/{total}",
     "offline.done": "Saved — the page now works offline",
+  "offline.models": "Saving popular students {done}/{total}",
+  "offline.failed": "{failed} items could not be saved — tap again to retry",
     "offline.ready": "Offline ready",
     "offline.unsupported": "This browser cannot cache the page offline",
 
@@ -441,6 +443,8 @@ const STRINGS = {
     "offline.tip": "把脚本、图标和已下载的模型存到本机，断网也能打开。",
     "offline.doing": "正在保存 {done}/{total}",
     "offline.done": "已保存，断网也能打开",
+  "offline.models": "正在保存常用学生 {done}/{total}",
+  "offline.failed": "有 {failed} 项没存上，再点一次可重试",
     "offline.ready": "离线可用",
     "offline.unsupported": "这个浏览器不支持离线缓存",
     "list.studentsCount": ({ n }) => `${n} 名角色`,
@@ -781,6 +785,8 @@ const STRINGS = {
     "offline.tip": "把腳本、圖示和下載過的模型存到本機，斷網也能開啟。",
     "offline.doing": "正在保存 {done}/{total}",
     "offline.done": "已保存，斷網也能開啟",
+  "offline.models": "正在儲存常用學生 {done}/{total}",
+  "offline.failed": "有 {failed} 項沒存上，再點一次可重試",
     "offline.ready": "離線可用",
     "offline.unsupported": "這個瀏覽器不支援離線快取",
 
@@ -1115,6 +1121,8 @@ const STRINGS = {
     "offline.tip": "スクリプト・アイコン・保存済みモデルを端末に保存し、通信なしで開けるようにします。",
     "offline.doing": "保存中 {done}/{total}",
     "offline.done": "保存完了。通信なしで開けます",
+  "offline.models": "人気の生徒を保存中 {done}/{total}",
+  "offline.failed": "{failed} 件を保存できませんでした。もう一度押して再試行",
     "offline.ready": "オフライン対応",
     "offline.unsupported": "このブラウザはオフライン保存に未対応です",
 
@@ -1443,6 +1451,8 @@ const STRINGS = {
     "offline.tip": "스크립트·아이콘·받은 모델을 기기에 저장해 네트워크 없이 엽니다.",
     "offline.doing": "저장 중 {done}/{total}",
     "offline.done": "저장 완료 — 네트워크 없이 열 수 있습니다",
+  "offline.models": "인기 학생 저장 중 {done}/{total}",
+  "offline.failed": "{failed}개 항목을 저장하지 못했습니다 — 다시 눌러 재시도",
     "offline.ready": "오프라인 사용 가능",
     "offline.unsupported": "이 브라우저는 오프라인 저장을 지원하지 않습니다",
     "list.studentsCount": ({ n }) => `${n}명`,

@@ -2,7 +2,7 @@ import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "./vendor/addons/environments/RoomEnvironment.js";
-import { zhClip } from "./labels-zh.js?v=mxlwfzsf";
+import { zhClip } from "./labels-zh.js?v=mxrmc5hs";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -190,14 +190,14 @@ const mirrorList = (path) => {
     `https://ghproxy.net/${raw}`,
   ];
 };
-const namesZh = await fetch("./names-zh.json?v=mxlwfzsf").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
-const furnitureZh = await fetch("./furniture-zh.json?v=mxlwfzsf").then((r) => r.json()).catch(() => ({}));
+const namesZh = await fetch("./names-zh.json?v=mxrmc5hs").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
+const furnitureZh = await fetch("./furniture-zh.json?v=mxrmc5hs").then((r) => r.json()).catch(() => ({}));
 // 学院表：{ base 名: millennium|trinity|... }，由 tools/build-schools-zh.mjs 用古书馆 kivo.wiki 的学生数据生成
-const schoolsZh = await fetch("./schools-zh.json?v=mxlwfzsf").then((r) => r.json()).catch(() => ({}));
+const schoolsZh = await fetch("./schools-zh.json?v=mxrmc5hs").then((r) => r.json()).catch(() => ({}));
 // 站点自托管清单：本部署的 models/ 目录里实际带了哪些文件（由 tools/sync-v3.mjs 生成）。
 // 只有出现在这个清单里的模型才会先尝试同源下载，避免每个模型都吃一次 404。
 // 历史上这个文件是纯数组，新脚本写成 { base, files }，两种都认。
-const hostedList = await fetch("./models-hosted.json?v=mxlwfzsf")
+const hostedList = await fetch("./models-hosted.json?v=mxrmc5hs")
   .then((r) => (r.ok ? r.json() : []))
   .catch(() => []);
 const hostedModels = new Set(Array.isArray(hostedList) ? hostedList : (hostedList?.files ?? []));
@@ -5687,23 +5687,76 @@ if (offlineBtn) {
       sw = reg.active;
     }
     if (!sw) { setLabel(t("offline.unsupported")); setTimeout(() => setLabel(label), 4000); return; }
+    // 新 SW 还在安装/等待时先等它激活，避免把 cache-all 发给旧版本 SW（旧版会把已缓存图标再拉一遍）
+    if (sw.state !== "activated") {
+      sw = await new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(reg.active || null), 30000);
+        const check = () => {
+          if (sw.state === "activated") { clearTimeout(timer); resolve(sw); }
+          else if (sw.state === "redundant") { clearTimeout(timer); resolve(reg.active || null); }
+        };
+        sw.addEventListener("statechange", check);
+        check();
+      });
+    }
+    if (!sw) { setLabel(t("offline.unsupported")); setTimeout(() => setLabel(label), 4000); return; }
     offlineBtn.disabled = true;
-    const channel = new MessageChannel();
-    channel.port1.onmessage = ({ data }) => {
-      if (!data) return;
-      if (data.type === "progress") {
-        setLabel(t("offline.doing", { done: data.done, total: data.total }));
-      } else if (data.type === "done") {
-        offlineBtn.disabled = false;
-        setLabel(data.failed ? t("offline.doing", { done: data.done, total: data.total }) : t("offline.done"));
-        if (!data.failed) {
-          try { localStorage.setItem(OFFLINE_FLAG, BUILD_ID); } catch {}
-          setTimeout(() => setLabel(t("offline.ready")), 4000);
-        } else {
-          setTimeout(() => setLabel(label), 4000);
-        }
+    try {
+      // ① 外壳 + vendor + 全部图标（SW 里并发抓，已有的会跳过）
+      const res = await new Promise((resolve) => {
+        const channel = new MessageChannel();
+        let idle = null;
+        const arm = () => { clearTimeout(idle); idle = setTimeout(() => resolve({ failed: 1 }), 30000); };
+        arm();
+        channel.port1.onmessage = ({ data }) => {
+          if (!data) return;
+          if (data.type === "progress") { arm(); setLabel(t("offline.doing", { done: data.done, total: data.total })); }
+          else if (data.type === "done") { clearTimeout(idle); resolve(data); }
+        };
+        sw.postMessage({ type: "cache-all" }, [channel.port2]);
+      });
+      // ② 常用学生（10 个默认形态）也一起存下来，断网就能直接看热门角色
+      let urls = new Set();
+      try { urls = new Set(await cachedUrls()); } catch {}
+      const todo = popularList().filter((m) => !urls.has(modelUrl(m)));
+      let failedModels = 0;
+      if (todo.length) {
+        let next = 0, finished = 0;
+        const total = todo.length;
+        const worker = async () => {
+          for (;;) {
+            const i = next++;
+            if (i >= total) return;
+            const m = todo[i];
+            try {
+              const buf = await download(m, null);
+              await cachePut(modelUrl(m), new Blob([buf], { type: "model/gltf-binary" }));
+            } catch (e) {
+              failedModels++;
+              console.warn("离线保存常用学生失败：", m.name, e);
+            }
+            finished++;
+            setLabel(t("offline.models", { done: finished, total }));
+          }
+        };
+        // 两条连接，别把带宽全占满（和「预下载常用」一致）
+        await Promise.all([worker(), worker()]);
+        await refreshCacheState();
       }
-    };
-    sw.postMessage({ type: "cache-all" }, [channel.port2]);
+      const failed = (res.failed || 0) + failedModels;
+      if (failed) {
+        setLabel(t("offline.failed", { failed }));
+        setTimeout(() => setLabel(label), 6000);
+        return;
+      }
+      setLabel(t("offline.done"));
+      try { localStorage.setItem(OFFLINE_FLAG, BUILD_ID); } catch {}
+      setTimeout(() => setLabel(t("offline.ready")), 4000);
+    } catch (e) {
+      console.warn("离线保存失败：", e);
+      setLabel(label);
+    } finally {
+      offlineBtn.disabled = false;
+    }
   });
 }
