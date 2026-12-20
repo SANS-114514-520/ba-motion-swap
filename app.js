@@ -2,7 +2,7 @@ import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "./vendor/addons/environments/RoomEnvironment.js";
-import { zhClip, zhInteractionName, zhVictoryVariant } from "./labels-zh.js?v=mxw2fsxz";
+import { zhClip, zhInteractionName, zhVictoryVariant } from "./labels-zh.js?v=mxw5gjvs";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -190,14 +190,14 @@ const mirrorList = (path) => {
     `https://ghproxy.net/${raw}`,
   ];
 };
-const namesZh = await fetch("./names-zh.json?v=mxw2fsxz").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
-const furnitureZh = await fetch("./furniture-zh.json?v=mxw2fsxz").then((r) => r.json()).catch(() => ({}));
+const namesZh = await fetch("./names-zh.json?v=mxw5gjvs").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
+const furnitureZh = await fetch("./furniture-zh.json?v=mxw5gjvs").then((r) => r.json()).catch(() => ({}));
 // 学院表：{ base 名: millennium|trinity|... }，由 tools/build-schools-zh.mjs 用古书馆 kivo.wiki 的学生数据生成
-const schoolsZh = await fetch("./schools-zh.json?v=mxw2fsxz").then((r) => r.json()).catch(() => ({}));
+const schoolsZh = await fetch("./schools-zh.json?v=mxw5gjvs").then((r) => r.json()).catch(() => ({}));
 // 站点自托管清单：本部署的 models/ 目录里实际带了哪些文件（由 tools/sync-v3.mjs 生成）。
 // 只有出现在这个清单里的模型才会先尝试同源下载，避免每个模型都吃一次 404。
 // 历史上这个文件是纯数组，新脚本写成 { base, files }，两种都认。
-const hostedList = await fetch("./models-hosted.json?v=mxw2fsxz")
+const hostedList = await fetch("./models-hosted.json?v=mxw5gjvs")
   .then((r) => (r.ok ? r.json() : []))
   .catch(() => []);
 const hostedModels = new Set(Array.isArray(hostedList) ? hostedList : (hostedList?.files ?? []));
@@ -327,11 +327,13 @@ const canPair = (a, b) => !a || !b || a === b || (!OWN_RIG.has(a.name) && !OWN_R
 let pickMode = "model";  // what a click in the list picks: "model", "motion" or "part:<i>" (a furniture participant)
 let cafe = null;         // { it, host, clipName, furn: {p, action} | null, others: [participant] }
 const partIndex = () => (pickMode.startsWith("part:") ? Number(pickMode.slice(5)) : -1);
+let voiceTarget = null;  // the student picked in the voice tab (list highlight + dialog)
 
 function syncPickHint() {
   const part = pickMode.startsWith("part:") ? cafe?.others[Number(pickMode.slice(5))] : null;
   $("pick-hint").textContent = part ? t("hint.pickPart", { name: title(part.orig) })
     : pickMode === "model" ? t("hint.pickModel")
+    : pickMode === "voice" ? t("hint.pickVoice")
     : current ? t("hint.pickMotion", { name: title(current) })
     : t("hint.pickMotionGeneric");
 }
@@ -341,12 +343,15 @@ function setPickMode(mode) {
   pickMode = mode;
   $("tab-model").setAttribute("aria-selected", String(mode === "model"));
   $("tab-motion").setAttribute("aria-selected", String(mode === "motion"));
+  $("tab-voice").setAttribute("aria-selected", String(mode === "voice"));
   $("sidebar").classList.toggle("motion-mode", mode === "motion");
+  $("sidebar").classList.toggle("voice-mode", mode === "voice");
   syncPickHint();
   renderList();
 }
 $("tab-model").addEventListener("click", () => setPickMode("model"));
 $("tab-motion").addEventListener("click", () => setPickMode("motion"));
+$("tab-voice").addEventListener("click", () => setPickMode("voice"));
 
 // ---------- student list ----------
 // ---------- list filters ----------
@@ -436,7 +441,7 @@ function renderList() {
   const list = $("list");
   list.replaceChildren();
   const part = cafe?.others[partIndex()];
-  const selected = part ? part.entry : pickMode === "model" ? current : (motionSrc ?? current);
+  const selected = part ? part.entry : pickMode === "model" ? current : pickMode === "voice" ? voiceTarget : (motionSrc ?? current);
   if (((pickMode === "motion" && current) || part) && !q) {
     const li = document.createElement("li");
     const own = document.createElement("button");
@@ -534,6 +539,7 @@ $("list").addEventListener("click", (e) => {
   const m = byName.get(b.dataset.name);
   $("sidebar").classList.remove("open");
   if (i >= 0) { setParticipant(i, m); setPickMode("model"); }
+  else if (pickMode === "voice") { voiceTarget = m; renderList(); openVoiceDialog(m); }
   else if (pickMode === "model") load(m, motionSrc);
   else load(current ?? m, m === current ? null : m);
 });
@@ -4026,7 +4032,8 @@ function randomPick() {
   const pool = (shown.length ? shown : all).filter((m) => m !== current && m !== motionSrc && (pickMode !== "motion" || canPair(m, current)));
   if (!pool.length) return;
   const pick = pool[Math.floor(Math.random() * pool.length)];
-  if (pickMode === "motion" && current) load(current, pick);
+  if (pickMode === "voice") { voiceTarget = pick; renderList(); openVoiceDialog(pick); }
+  else if (pickMode === "motion" && current) load(current, pick);
   else load(pick, motionSrc === pick ? null : motionSrc);
 }
 $("random-btn").addEventListener("click", randomPick);
@@ -4060,12 +4067,13 @@ addEventListener("keydown", (e) => {
     return;
   }
   if ($("export-dialog").open) return;
+  if ($("voice-dialog")?.open) return;
   if (e.key === "?") { e.preventDefault(); toggleShortcuts(); return; }
   if (shortcuts.open) return;
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   const act = {
     "/": () => { setSidebar(true); $("search").focus(); },
-    m: () => { setSidebar(true); setPickMode(pickMode === "model" ? "motion" : "model"); },
+    m: () => { setSidebar(true); setPickMode(pickMode === "model" ? "motion" : pickMode === "motion" ? "voice" : "model"); },
     s: () => {
       // phones: the sidebar is a slide-over ("open"); wider screens: it's hidden via "side-hidden"
       const shown = innerWidth <= 720 ? $("sidebar").classList.contains("open") : !$("app").classList.contains("side-hidden");
@@ -5612,6 +5620,7 @@ onLangChange(() => {
   syncPlayButton();
   syncStorageText();
   renderList();
+  if ($("voice-dialog")?.open) renderVoiceDialog();
   applyFurniture();
   if (model) {
     const prevMouth = $("mouth").value;
@@ -5824,4 +5833,390 @@ if (offlineBtn) {
       offlineBtn.disabled = false;
     }
   });
+}
+
+
+// ---------- 语音（古书馆 kivo.wiki） ----------
+// 站点里只放清单 voices.json 和 voices/<id>.json；音频按需从 static.kivo.wiki 拉取，
+// GitHub Pages 等站点走 ba-motion-swap.pages.dev 的 /voice 代理（同源 pages.dev 直连）。
+// 「安装语音」把这位学生两种语言的语音全部存进 Cache Storage（ba-voices-v1），断网也能听，可随时删除。
+const VOICE_CACHE = "ba-voices-v1";
+const VOICE_PREFIX = "https://static.kivo.wiki/voices/students/";
+const VOICE_CATS = ["lobby", "battle", "cafe", "growup", "formation", "event", "other"];
+let voicesManifest = null;         // { modelName: kivoId }
+let voicesManifestPromise = null;
+let voicesManifestError = false;
+const voiceDataCache = new Map();  // kivoId -> data
+const voiceDataError = new Set();
+const voiceCachedSet = new Set();  // 已安装（缓存）的原链 URL
+let voiceLang = "jp";              // "jp" | "cn"
+let voiceCat = "all";
+let voiceCachePromise = null;
+let voiceAudioObjUrl = null;
+let voiceBusy = false;
+let voiceFallbackTimer = 0;
+
+function voiceProxyBase() {
+  const h = location.hostname;
+  if (h === "localhost" || h === "127.0.0.1" || h === "[::1]" || h.endsWith(".pages.dev")) return "";
+  return "https://ba-motion-swap.pages.dev";
+}
+const voiceUrl = (rel) => VOICE_PREFIX + rel;
+const voiceProxyUrl = (u) => `${voiceProxyBase()}/voice?u=${encodeURIComponent(u)}`;
+
+function openVoiceCache() {
+  if (!voiceCachePromise) {
+    voiceCachePromise = ("caches" in window ? caches.open(VOICE_CACHE) : Promise.reject(new Error("no Cache Storage")))
+      .catch(() => null);
+  }
+  return voiceCachePromise;
+}
+async function refreshVoiceCachedSet() {
+  const c = await openVoiceCache();
+  if (!c) return;
+  voiceCachedSet.clear();
+  try { for (const req of await c.keys()) voiceCachedSet.add(req.url); } catch {}
+}
+
+function loadVoicesManifest() {
+  if (voicesManifest) return Promise.resolve(voicesManifest);
+  if (!voicesManifestPromise) {
+    voicesManifestPromise = fetch("./voices.json?v=mxw5gjvs")
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`voices.json ${r.status}`))))
+      .then((j) => (voicesManifest = j?.models ?? j ?? {}))
+      .catch((e) => { voicesManifestError = true; console.warn("语音清单加载失败：", e); return (voicesManifest = {}); });
+  }
+  return voicesManifestPromise;
+}
+function loadVoiceData(id) {
+  if (voiceDataCache.has(id)) return Promise.resolve(voiceDataCache.get(id));
+  const url = `./voices/${id}.json?v=mxw5gjvs`;
+  const cacheKey = new URL(`./voices/${id}.json`, location.href).href;
+  return (async () => {
+    let data = null;
+    try {
+      const r = await fetch(url);
+      if (!r.ok) throw new Error(`voices/${id}.json ${r.status}`);
+      data = await r.json();
+      const c = await openVoiceCache();
+      if (c) {
+        try { await c.put(cacheKey, new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } })); } catch {}
+      }
+    } catch (e) {
+      const c = await openVoiceCache();
+      const hit = c ? await c.match(cacheKey) : null;
+      if (!hit) throw e;
+      data = await hit.json();
+    }
+    voiceDataCache.set(id, data);
+    return data;
+  })();
+}
+
+function voiceEntries(data, lang) {
+  if (lang === "cn") return (data.cn || []).map((e) => ({ cat: e[0], title: "", text: e[1] || "", orig: "", rel: e[2] }));
+  return (data.jp || []).map((e) => ({ cat: e[0], title: e[1] || "", text: e[2] || e[3] || "", orig: e[3] || "", rel: e[4] }));
+}
+function voiceCatsFor(data) {
+  const have = new Set();
+  for (const e of data.jp || []) have.add(e[0]);
+  for (const e of data.cn || []) have.add(e[0]);
+  return VOICE_CATS.filter((c) => have.has(c));
+}
+function voiceAllUrls(data) {
+  const urls = [];
+  for (const e of data.jp || []) urls.push(voiceUrl(e[4]));
+  for (const e of data.cn || []) urls.push(voiceUrl(e[2]));
+  return [...new Set(urls)];
+}
+
+function stopVoiceAudio() {
+  clearTimeout(voiceFallbackTimer);
+  const audio = $("voice-audio");
+  if (audio) {
+    try { audio.pause(); } catch {}
+    audio.onended = null;
+    audio.onerror = null;
+    audio.removeAttribute("src");
+    try { audio.load(); } catch {}
+  }
+  if (voiceAudioObjUrl) { try { URL.revokeObjectURL(voiceAudioObjUrl); } catch {} voiceAudioObjUrl = null; }
+  for (const el of document.querySelectorAll("#voice-list .voice-row.is-playing")) el.classList.remove("is-playing");
+}
+
+async function toggleVoicePlay(row, btn, url) {
+  const audio = $("voice-audio");
+  if (!audio) return;
+  if (row.classList.contains("is-playing")) { stopVoiceAudio(); return; }
+  stopVoiceAudio();
+  row.classList.add("is-playing");
+  let src = url;
+  const c = await openVoiceCache();
+  if (c && voiceCachedSet.has(url)) {
+    try {
+      const hit = await c.match(url);
+      if (hit) {
+        const blob = await hit.blob();
+        voiceAudioObjUrl = URL.createObjectURL(blob);
+        src = voiceAudioObjUrl;
+      }
+    } catch {}
+  }
+  audio.onended = () => row.classList.remove("is-playing");
+  audio.onerror = () => {
+    // 直连原站失败（被拦/跨域）就退回代理；代理也放不了就停下
+    if (audio.dataset.proxied !== "1" && src === url) {
+      audio.dataset.proxied = "1";
+      audio.src = voiceProxyUrl(url);
+      audio.play().catch(() => row.classList.remove("is-playing"));
+    } else {
+      row.classList.remove("is-playing");
+    }
+  };
+  audio.dataset.proxied = "";
+  audio.src = src;
+  // 直连原站如果迟迟没有数据（网络慢/被拦），几秒后自动改走代理
+  if (src === url && voiceProxyBase() !== "") {
+    clearTimeout(voiceFallbackTimer);
+    voiceFallbackTimer = setTimeout(() => {
+      if (audio.readyState < 2 && audio.dataset.proxied !== "1") {
+        audio.dataset.proxied = "1";
+        audio.src = voiceProxyUrl(url);
+        audio.play().catch(() => row.classList.remove("is-playing"));
+      }
+    }, 6000);
+  }
+  try { await audio.play(); } catch { row.classList.remove("is-playing"); }
+}
+
+function renderVoiceDialog() {
+  const dlg = $("voice-dialog");
+  if (!dlg) return;
+  const m = voiceTarget;
+  stopVoiceAudio();
+  const body = document.createElement("div");
+  body.className = "voice-body";
+
+  const head = document.createElement("header");
+  head.className = "export-head";
+  const h2 = document.createElement("h2");
+  h2.id = "voice-title";
+  h2.textContent = t("voice.title");
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "icon-btn";
+  close.textContent = "✕";
+  close.setAttribute("aria-label", t("common.close"));
+  close.addEventListener("click", () => dlg.close());
+  head.append(h2, close);
+  body.append(head);
+
+  const who = document.createElement("p");
+  who.className = "voice-who";
+  who.textContent = m ? title(m) : "";
+  body.append(who);
+
+  const audio = document.createElement("audio");
+  audio.id = "voice-audio";
+  audio.preload = "auto";
+  body.append(audio);
+
+  if (!m) { dlg.replaceChildren(body); return; }
+  const id = voicesManifest?.[m.name];
+  const data = id ? voiceDataCache.get(id) : null;
+  if (!id || !data) {
+    const p = document.createElement("p");
+    p.className = "voice-empty";
+    p.textContent = !id ? (voicesManifest ? t("voice.none") : t("voice.loading"))
+      : (voiceDataError.has(id) ? t("voice.none") : t("voice.loading"));
+    body.append(p);
+    dlg.replaceChildren(body);
+    return;
+  }
+  if (data.cv) {
+    const cv = document.createElement("small");
+    cv.textContent = t("voice.cv", { name: data.cv });
+    who.append(cv);
+  }
+
+  const toolbar = document.createElement("div");
+  toolbar.className = "voice-toolbar";
+  const langs = document.createElement("div");
+  langs.className = "voice-langs";
+  for (const [code, label] of [["jp", t("voice.jp")], ["cn", t("voice.cn")]]) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.setAttribute("aria-pressed", String(voiceLang === code));
+    b.addEventListener("click", () => { if (voiceLang !== code && !voiceBusy) { voiceLang = code; renderVoiceDialog(); } });
+    langs.append(b);
+  }
+  toolbar.append(langs);
+  const cats = document.createElement("div");
+  cats.className = "voice-cats";
+  const catList = ["all", ...voiceCatsFor(data)];
+  if (!catList.includes(voiceCat)) voiceCat = "all";
+  for (const c of catList) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = c === "all" ? t("voice.catAll") : t("voice.cat." + c);
+    b.setAttribute("aria-pressed", String(voiceCat === c));
+    b.addEventListener("click", () => { if (!voiceBusy) { voiceCat = c; renderVoiceDialog(); } });
+    cats.append(b);
+  }
+  toolbar.append(cats);
+  body.append(toolbar);
+
+  const list = document.createElement("ul");
+  list.id = "voice-list";
+  const rows = voiceEntries(data, voiceLang).filter((e) => voiceCat === "all" || e.cat === voiceCat);
+  if (!rows.length) {
+    const li = document.createElement("li");
+    li.className = "voice-empty";
+    li.textContent = t("voice.empty");
+    list.append(li);
+  }
+  for (const e of rows) {
+    const url = voiceUrl(e.rel);
+    const li = document.createElement("li");
+    li.className = "voice-row";
+    const play = document.createElement("button");
+    play.type = "button";
+    play.className = "voice-play" + (voiceCachedSet.has(url) ? " saved" : "");
+    play.textContent = "▶";
+    play.dataset.url = url;
+    play.setAttribute("aria-label", t("voice.play"));
+    play.addEventListener("click", () => { toggleVoicePlay(li, play, url); });
+    const box = document.createElement("div");
+    box.className = "voice-text";
+    if (e.title) {
+      const s = document.createElement("span");
+      s.className = "voice-title";
+      s.textContent = e.title;
+      box.append(s);
+    }
+    const p = document.createElement("p");
+    p.textContent = e.text;
+    box.append(p);
+    if (e.orig && e.orig !== e.text) {
+      const o = document.createElement("span");
+      o.className = "voice-orig";
+      o.textContent = e.orig;
+      box.append(o);
+    }
+    li.append(play, box);
+    list.append(li);
+  }
+  body.append(list);
+
+  const uniq = voiceAllUrls(data);
+  const foot = document.createElement("div");
+  foot.className = "voice-foot";
+  const install = document.createElement("button");
+  install.type = "button";
+  install.id = "voice-install";
+  install.className = "btn small";
+  install.textContent = t("voice.install");
+  install.title = t("voice.installTip");
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.id = "voice-remove";
+  remove.className = "btn small subtle";
+  remove.textContent = t("voice.remove");
+  const status = document.createElement("span");
+  status.className = "voice-status";
+  status.id = "voice-status";
+  status.textContent = t("voice.installed", { done: uniq.filter((u) => voiceCachedSet.has(u)).length, total: uniq.length });
+  install.disabled = voiceBusy;
+  remove.disabled = voiceBusy || uniq.every((u) => !voiceCachedSet.has(u));
+
+  install.addEventListener("click", async () => {
+    if (voiceBusy) return;
+    voiceBusy = true;
+    install.disabled = true;
+    remove.disabled = true;
+    const setStatus = (s) => { const el = $("voice-status"); if (el) el.textContent = s; };
+    const c = await openVoiceCache();
+    const todo = c ? uniq.filter((u) => !voiceCachedSet.has(u)) : [];
+    if (!c || !todo.length) { voiceBusy = false; renderVoiceDialog(); return; }
+    let next = 0, done = 0, failed = 0;
+    const total = todo.length;
+    setStatus(t("voice.installing", { done: 0, total }));
+    const worker = async () => {
+      for (;;) {
+        const i = next++;
+        if (i >= total) return;
+        const u = todo[i];
+        try {
+          const r = await fetch(voiceProxyUrl(u));
+          if (!r.ok) throw new Error(`http ${r.status}`);
+          const blob = await r.blob();
+          await c.put(u, new Response(blob, { headers: { "Content-Type": "audio/ogg" } }));
+          voiceCachedSet.add(u);
+        } catch (e) {
+          failed++;
+          console.warn("语音保存失败：", u, e);
+        }
+        done++;
+        setStatus(t("voice.installing", { done, total }));
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+    voiceBusy = false;
+    if ($("voice-dialog")?.open) renderVoiceDialog();
+    const el = $("voice-status");
+    if (el) el.textContent = failed
+      ? t("voice.failed", { n: failed })
+      : t("voice.installed", { done: uniq.filter((u) => voiceCachedSet.has(u)).length, total: uniq.length });
+  });
+  remove.addEventListener("click", async () => {
+    if (voiceBusy) return;
+    voiceBusy = true;
+    const c = await openVoiceCache();
+    if (c) {
+      for (const u of uniq) {
+        try { await c.delete(u); } catch {}
+        voiceCachedSet.delete(u);
+      }
+    }
+    voiceBusy = false;
+    if ($("voice-dialog")?.open) renderVoiceDialog();
+  });
+  foot.append(install, remove, status);
+  if (uniq.length) body.append(foot);
+
+  const source = document.createElement("p");
+  source.className = "voice-source";
+  source.textContent = t("voice.source");
+  body.append(source);
+  dlg.replaceChildren(body);
+}
+
+async function openVoiceDialog(m) {
+  const dlg = $("voice-dialog");
+  if (!dlg) return;
+  voiceTarget = m;
+  renderVoiceDialog();
+  if (!dlg.open) { try { dlg.showModal(); } catch {} }
+  await refreshVoiceCachedSet();
+  if (!voicesManifest) await loadVoicesManifest();
+  if (voiceTarget !== m || !dlg.open) return;
+  renderVoiceDialog();
+  const id = voicesManifest?.[m.name];
+  if (!id || voiceDataCache.has(id)) return;
+  try {
+    await loadVoiceData(id);
+  } catch (e) {
+    voiceDataError.add(id);
+    console.warn("语音数据加载失败：", e);
+  }
+  if (voiceTarget === m && dlg.open) renderVoiceDialog();
+}
+
+{
+  const dlg = $("voice-dialog");
+  if (dlg) {
+    dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+    dlg.addEventListener("close", () => stopVoiceAudio());
+  }
 }

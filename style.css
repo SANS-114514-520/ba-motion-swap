@@ -1,4 +1,4 @@
-﻿:root {
+:root {
   --bg: #f4f6f9;
   --panel: #ffffff;
   --text: #1c2430;
@@ -90,12 +90,13 @@ h1 { font-size: 16px; margin: 0; min-width: 0; overflow: hidden; text-overflow: 
 #list .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #list .meta { font-size: 11px; color: var(--muted); flex: none; }
 #list .meta.cached { color: var(--accent); }
-.tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 3px; background: var(--bg); border-radius: 10px; }
+.tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 3px; background: var(--bg); border-radius: 10px; }
 .tabs button { border: 0; border-radius: 8px; padding: 6px; background: none; cursor: pointer; color: var(--muted); font-weight: 600; }
 .tabs button:disabled { opacity: 0.45; cursor: not-allowed; }
 .tabs button[aria-selected="true"] { background: var(--panel); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
 .hint { margin: 0; font-size: 12px; color: var(--muted); }
-#sidebar.motion-mode .tabs button[aria-selected="true"] { color: var(--accent); }
+#sidebar.motion-mode .tabs button[aria-selected="true"],
+#sidebar.voice-mode .tabs button[aria-selected="true"] { color: var(--accent); }
 #list button.item.is-model .label { font-weight: 600; }
 #list .tag { font-size: 10px; padding: 1px 5px; border-radius: 6px; background: var(--accent-soft); color: var(--accent); flex: none; }
 #list .own { width: 100%; text-align: left; padding: 8px; border: 1px dashed var(--line); border-radius: 8px; background: none; cursor: pointer; margin-bottom: 4px; }
@@ -564,3 +565,38 @@ body.lab .lab-only { display: inline-flex !important; }
 /* 显存被回收时的提示，位置比白屏提示高一点，免得挡住底栏 */
 .gl-warn { bottom: 88px; }
 .gl-warn button + button { margin-left: 8px; }
+
+/* ---------- 语音对话框 ---------- */
+#voice-dialog {
+  width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 32px);
+  padding: 0; border: 1px solid var(--line); border-radius: 14px;
+  background: var(--panel); color: var(--text);
+  box-shadow: 0 20px 60px rgba(0,0,0,.35);
+}
+#voice-dialog::backdrop { background: rgba(10, 14, 20, .55); backdrop-filter: blur(2px); }
+.voice-body { display: flex; flex-direction: column; gap: 10px; padding: 16px 18px; max-height: calc(100dvh - 32px); box-sizing: border-box; }
+.voice-body .export-head h2 { margin: 0; font-size: 17px; }
+.voice-who { margin: -4px 0 0; font-size: 13px; color: var(--text); }
+.voice-who small { color: var(--muted); font-size: 12px; margin-left: 6px; }
+.voice-toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.voice-langs { display: inline-flex; padding: 3px; gap: 4px; background: var(--bg); border-radius: 10px; }
+.voice-langs button { border: 0; border-radius: 8px; padding: 4px 10px; background: none; color: var(--muted); cursor: pointer; font: inherit; font-size: 12px; font-weight: 600; }
+.voice-langs button[aria-pressed="true"] { background: var(--panel); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+.voice-cats { display: flex; gap: 6px; flex-wrap: wrap; }
+.voice-cats button { padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); background: none; color: var(--muted); cursor: pointer; font: inherit; font-size: 12px; }
+.voice-cats button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+#voice-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; min-height: 120px; max-height: min(46vh, 420px); display: flex; flex-direction: column; gap: 4px; }
+.voice-row { display: flex; gap: 10px; align-items: flex-start; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+.voice-row.is-playing { border-color: var(--accent); }
+.voice-play { flex: none; width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--line); background: var(--panel); color: var(--text); cursor: pointer; padding: 0; font-size: 11px; line-height: 1; }
+.voice-play:hover { border-color: var(--accent); }
+.voice-play.saved { color: var(--accent); border-color: var(--accent); }
+.voice-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.voice-text .voice-title { font-size: 11px; color: var(--accent); }
+.voice-text p { margin: 0; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.voice-text .voice-orig { font-size: 11px; color: var(--muted); }
+.voice-empty { padding: 16px 8px; color: var(--muted); font-size: 13px; text-align: center; list-style: none; }
+.voice-foot { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.voice-status { font-size: 12px; color: var(--muted); margin-left: auto; }
+.voice-source { margin: 0; font-size: 11px; color: var(--muted); }
+#voice-audio { display: none; }
