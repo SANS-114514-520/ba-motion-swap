@@ -382,9 +382,9 @@ const STRINGS = {
   },
 
   "zh-CN": {
-    "doc.title": "蔚蓝档案模型查看器",
-    "doc.description": "在浏览器中浏览《蔚蓝档案》学生 3D 模型与动作。",
-    "app.heading": "模型查看器",
+    "doc.title": "蔚蓝档案动作互换",
+    "doc.description": "蔚蓝档案动作互换：在浏览器里浏览蔚蓝档案的学生模型、动作与家具互动。",
+    "app.heading": "动作互换",
 
     "lang.label": "语言",
     "lang.title": "切换语言",

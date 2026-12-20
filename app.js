@@ -2,7 +2,7 @@ import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "./vendor/addons/environments/RoomEnvironment.js";
-import { zhClip } from "./labels-zh.js?v=mxvvecd7";
+import { zhClip, zhInteractionName, zhVictoryVariant } from "./labels-zh.js?v=mxw2fsxz";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -190,14 +190,14 @@ const mirrorList = (path) => {
     `https://ghproxy.net/${raw}`,
   ];
 };
-const namesZh = await fetch("./names-zh.json?v=mxvvecd7").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
-const furnitureZh = await fetch("./furniture-zh.json?v=mxvvecd7").then((r) => r.json()).catch(() => ({}));
+const namesZh = await fetch("./names-zh.json?v=mxw2fsxz").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
+const furnitureZh = await fetch("./furniture-zh.json?v=mxw2fsxz").then((r) => r.json()).catch(() => ({}));
 // 学院表：{ base 名: millennium|trinity|... }，由 tools/build-schools-zh.mjs 用古书馆 kivo.wiki 的学生数据生成
-const schoolsZh = await fetch("./schools-zh.json?v=mxvvecd7").then((r) => r.json()).catch(() => ({}));
+const schoolsZh = await fetch("./schools-zh.json?v=mxw2fsxz").then((r) => r.json()).catch(() => ({}));
 // 站点自托管清单：本部署的 models/ 目录里实际带了哪些文件（由 tools/sync-v3.mjs 生成）。
 // 只有出现在这个清单里的模型才会先尝试同源下载，避免每个模型都吃一次 404。
 // 历史上这个文件是纯数组，新脚本写成 { base, files }，两种都认。
-const hostedList = await fetch("./models-hosted.json?v=mxvvecd7")
+const hostedList = await fetch("./models-hosted.json?v=mxw2fsxz")
   .then((r) => (r.ok ? r.json() : []))
   .catch(() => []);
 const hostedModels = new Set(Array.isArray(hostedList) ? hostedList : (hostedList?.files ?? []));
@@ -2391,7 +2391,7 @@ async function parseModel(entry, signal, progress) {
     const extra = byName.get(name);
     if (!extra) continue;
     try {
-      $("loading-text").textContent = t("loading.extraAnims", { label });
+      $("loading-text").textContent = t("loading.extraAnims", { label: zhClip(label) });
       const eb = await download(extra, null, signal);
       const eg = await new GLTFLoader().parseAsync(stripGlb(eb), "");
       const nodes = new Map();
@@ -2666,7 +2666,7 @@ function setLab(on) {
   $("lab-dialog")?.close();
   try { if (on) localStorage.setItem(LAB_KEY, "1"); else localStorage.removeItem(LAB_KEY); } catch {}
   if (on && model) { fillHaloDonors(); fillGunDonors(); }
-  if (!on) { clearGunDonorClones(); gunBorrow = ""; if (model) { const sel = $("gun-src"); if (sel) sel.value = ""; applyOptionalProps(); attachOwnWeaponToHand(); } }
+  if (!on) { clearGunDonorClones(); gunBorrow = ""; try { localStorage.removeItem(GUN_KEY); } catch {} if (model) { const sel = $("gun-src"); if (sel) sel.value = ""; applyOptionalProps(); attachOwnWeaponToHand(); } }
 }
 // 换父节点但保持世界变换不变（否则遇到父级带缩放的骨骼，光环会被放大成巨型圆环）
 function reparentKeepWorld(obj, newParent) {
@@ -2802,11 +2802,10 @@ function clearGunDonorClones() {
   gunDonorClones = [];
 }
 
-// step() 每帧都会调 applyOptionalProps，借用期间要把它重新显示出来的自带武器再压回去
+// step() 每帧都会调 applyOptionalProps：只有实验区已解锁，并且确实选了隐藏或已挂上借来的枪时才压住自带武器
 function syncBorrowedWeapons() {
-  if (!gunBorrow) return;
-  if (gunBorrow === "off") hideOwnWeapons();
-  else hideOwnWeapons();
+  if (!gunBorrow || !document.body.classList.contains("lab")) return;
+  if (gunBorrow === "off" || gunDonorClones.length) hideOwnWeapons();
 }
 
 // ---------- 动作互换时保留模型自带的枪械 ----------
@@ -2889,15 +2888,16 @@ async function applyGunDonor() {
   if (!pick) { applyOptionalProps(); attachOwnWeaponToHand(); return; }
   if (pick === "off") { hideOwnWeapons(); return; }
   const entry = byName.get(pick);
-  if (!entry) { gunBorrow = ""; return; }
-  hideOwnWeapons();
+  if (!entry) { gunBorrow = ""; applyOptionalProps(); return; }
+  // 借来的枪真正挂上之前先留着自带枪：加载失败、对方没有枪骨或没有武器网格时不会两手空空
   const donor = await haloDonorPuppet(entry).catch((e) => { console.warn("借用枪械失败", e); return null; });
-  if (!donor || token !== gunDonorToken || !model) return;
+  if (token !== gunDonorToken || !model) return;
+  if (!donor) { applyOptionalProps(); return; }
   donor.root.updateMatrixWorld(true);
   const srcBone = weaponBoneOf(donor.root);
-  if (!srcBone) { vmGun("no-donor-bone"); return; }
+  if (!srcBone) { vmGun("no-donor-bone"); applyOptionalProps(); return; }
   const dstBone = weaponBoneOf(model.root) ?? model.head;
-  if (!dstBone) { vmGun("no-target-bone"); return; }
+  if (!dstBone) { vmGun("no-target-bone"); applyOptionalProps(); return; }
   const srcAnchor = handBoneOf(donor.root) ?? srcBone;
   const dstAnchor = handBoneOf(model.root) ?? dstBone;
   const from = srcAnchor.matrixWorld.clone().invert();
@@ -2905,6 +2905,7 @@ async function applyGunDonor() {
   srcBone.traverse((o) => { if (looksLikeWeapon(o)) meshes.push(o); });
   // 兜底：有些模型把枪放在 Weapon 骨骼的兄弟节点上，按名字再扫一遍
   if (!meshes.length) donor.root.traverse((o) => { if (looksLikeWeapon(o)) meshes.push(o); });
+  let attached = 0;
   for (const m of meshes) {
     if (!m.geometry) continue;
     m.updateWorldMatrix(true, false);
@@ -2920,8 +2921,11 @@ async function applyGunDonor() {
     clone.updateMatrix();
     dstAnchor.add(clone);
     gunDonorClones.push(clone);
+    attached++;
   }
-  vmGun(`ok:${meshes.length}:${dstAnchor.name || dstAnchor.type}`);
+  if (!attached) { vmGun("no-weapon"); applyOptionalProps(); return; }
+  hideOwnWeapons();
+  vmGun(`ok:${attached}:${dstAnchor.name || dstAnchor.type}`);
 }
 // 真机 / 远程调试用：确认枪械借用状态
 try {
@@ -2956,6 +2960,11 @@ try {
 } catch {}
 
 function wireLab() {
+  // 实验区没解锁时，上次留下的枪械选择不能生效，否则自带枪会被每帧隐藏
+  try {
+    if (localStorage.getItem(LAB_KEY) === "1") document.body.classList.add("lab");
+    else { gunBorrow = ""; localStorage.removeItem(GUN_KEY); }
+  } catch {}
   try { fillHaloDonors(); } catch (e) { console.warn("光环来源清单初始化失败", e); }
   try { fillGunDonors(); } catch (e) { console.warn("枪械来源清单初始化失败", e); }
   const btn = $("lab-btn"), dlg = $("lab-dialog"), form = $("lab-form"), pass = $("lab-pass"), msg = $("lab-msg");
@@ -2974,7 +2983,6 @@ function wireLab() {
     try { if (v) localStorage.setItem(GUN_KEY, v); else localStorage.removeItem(GUN_KEY); } catch {}
     applyGunDonor();
   });
-  try { if (localStorage.getItem(LAB_KEY) === "1") document.body.classList.add("lab"); } catch {}
 }
 
 wireLab();
@@ -3760,7 +3768,7 @@ async function addBackgroundFiles(fileList) {
       const kind = faces ? "skybox" : (await analyse(g[0])).kind;
       const item = {
         id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
-        name: faces ? g[0].name.replace(/[_\-. ]*(px|posx|pos_x|right|rt)?\.[^.]+$/i, "") || "Skybox" : g[0].name.replace(/\.[^.]+$/, ""),
+        name: faces ? g[0].name.replace(/[_\-. ]*(px|posx|pos_x|right|rt)?\.[^.]+$/i, "") || "天空盒" : g[0].name.replace(/\.[^.]+$/, ""),
         kind, files: g.map((f) => new Blob([f], { type: f.type })), thumb: await makeThumb(faces ? g[4] : g[0]),
         settings: { ...BG_DEFAULTS }, added: Date.now(),
       };
@@ -4276,10 +4284,11 @@ const furnitureEnvs = (() => {
   const byId = new Map();
   for (const it of cafeData?.interactions ?? []) {
     if (it.furnitureId && it.furnitureGlb && !byId.has(it.furnitureId)) {
-      byId.set(it.furnitureId, { id: it.furnitureId, glb: it.furnitureGlb, name: furnitureNames[it.furnitureId] ?? it.furnitureId.replace(/^my_/, "").replace(/_/g, " ") });
+      const en = it.name ?? furnitureNames[it.furnitureId] ?? it.furnitureId.replace(/^my_/, "").replace(/_/g, " ");
+      byId.set(it.furnitureId, { id: it.furnitureId, glb: it.furnitureGlb, name: zhInteractionName(it, furnitureZh, furnitureNames), en });
     }
   }
-  return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name));
+  return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, "zh-Hans-CN"));
 })();
 // how far the camera must see to take in the whole environment (0: none)
 function envReach() {
@@ -4615,7 +4624,7 @@ function syncFurnGrid() {
       b.tabIndex = 0;
       b.title = f.name;
       b.dataset.id = f.id;
-      b.dataset.search = `${f.name} ${f.id}`.toLowerCase();
+      b.dataset.search = `${f.name} ${f.en ?? ""} ${f.id}`.toLowerCase();
       const img = document.createElement("img");
       img.loading = "lazy";
       img.alt = "";
@@ -4679,7 +4688,7 @@ bgLoaded.then(() => {
 // interactions for the same students: the BgmTrack performance and an idle loop between songs.
 const songFurniture = new Set((cafeData?.interactions ?? []).filter((it) => /__BgmTrack_/.test(it.id)).map((it) => it.furnitureId));
 function cafeLabel(it, file) {
-  let name = it.kind === "victory" ? t("cafe.victoryName", { variant: it.variant }) : it.name ?? furnitureNames[it.furnitureId] ?? it.furnitureId.replace(/^my_/, "").replace(/_/g, " ");
+  let name = it.kind === "victory" ? t("cafe.victoryName", { variant: zhVictoryVariant(it.variant) }) : zhInteractionName(it, furnitureZh, furnitureNames);
   if (/__BgmTrack_/.test(it.id)) name = t("cafe.performance", { name });
   else if (songFurniture.has(it.furnitureId) && it.studentSlots.every((sl) => sl.segments.every((g) => /Idle/i.test(g.clip)))) name = t("cafe.idle", { name });
   const seq = it.id.match(/__seq(\d+)$/);
@@ -5023,7 +5032,7 @@ async function loadCafe(id, picks = new Map()) {
     };
     const mainAnims = (await motions(mainSlot)) ?? [...host.clips];
     if (it.furnitureGlb) {
-      $("loading-text").textContent = t("loading.model", { name: furnitureNames[it.furnitureId] ?? it.furnitureId });
+      $("loading-text").textContent = t("loading.model", { name: zhInteractionName(it, furnitureZh, furnitureNames) || it.furnitureId });
       furn = furniturePuppet(await new GLTFLoader().parseAsync(await fetchAsset(it.furnitureGlb), ""), it.furnitureId);
     }
     const clipName = cafeClipLabel(it, file);
