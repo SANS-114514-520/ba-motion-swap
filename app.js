@@ -2,7 +2,7 @@ import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "./vendor/addons/environments/RoomEnvironment.js";
-import { zhClip } from "./labels-zh.js?v=mxrmc5hs";
+import { zhClip } from "./labels-zh.js?v=mxvvecd7";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -190,14 +190,14 @@ const mirrorList = (path) => {
     `https://ghproxy.net/${raw}`,
   ];
 };
-const namesZh = await fetch("./names-zh.json?v=mxrmc5hs").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
-const furnitureZh = await fetch("./furniture-zh.json?v=mxrmc5hs").then((r) => r.json()).catch(() => ({}));
+const namesZh = await fetch("./names-zh.json?v=mxvvecd7").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
+const furnitureZh = await fetch("./furniture-zh.json?v=mxvvecd7").then((r) => r.json()).catch(() => ({}));
 // 学院表：{ base 名: millennium|trinity|... }，由 tools/build-schools-zh.mjs 用古书馆 kivo.wiki 的学生数据生成
-const schoolsZh = await fetch("./schools-zh.json?v=mxrmc5hs").then((r) => r.json()).catch(() => ({}));
+const schoolsZh = await fetch("./schools-zh.json?v=mxvvecd7").then((r) => r.json()).catch(() => ({}));
 // 站点自托管清单：本部署的 models/ 目录里实际带了哪些文件（由 tools/sync-v3.mjs 生成）。
 // 只有出现在这个清单里的模型才会先尝试同源下载，避免每个模型都吃一次 404。
 // 历史上这个文件是纯数组，新脚本写成 { base, files }，两种都认。
-const hostedList = await fetch("./models-hosted.json?v=mxrmc5hs")
+const hostedList = await fetch("./models-hosted.json?v=mxvvecd7")
   .then((r) => (r.ok ? r.json() : []))
   .catch(() => []);
 const hostedModels = new Set(Array.isArray(hostedList) ? hostedList : (hostedList?.files ?? []));
@@ -1334,6 +1334,9 @@ function makePuppet(gltf, entry) {
       if (isCollapseSwitch(mesh)) p.switchDefaults.set(mesh, mesh.morphTargetInfluences[0]);
     }
   }
+  // 静止姿态（未播放任何动作）下各网格的世界矩阵：动作互换时把自带枪械挂到手上要用到
+  p.restWorld = new Map();
+  root.traverse((o) => { if (o.isMesh) p.restWorld.set(o, o.matrixWorld.clone()); });
   return p;
 }
 
@@ -1854,6 +1857,7 @@ function applyOptionalProps() {
   if (!d) return;
   propsFor(d, model, swap, propsMode(), action?.getClip());
   syncBorrowedWeapons();
+  syncOwnWeaponClones();
   applyHeadgear();
 }
 // d = the puppet playing the clip, model = the one shown (the same without a swap)
@@ -1869,6 +1873,8 @@ function propsFor(d, model, swap, mode, clip) {
     if (!hit) unused.add(mesh);
     mesh.visible = allowed && hit && !mesh.userData.switchHidden;
   }
+  // 动作互换时隐藏动作来源的武器：模型自带的枪要么留在手上、要么被隐藏/换成别人的，避免同时出现两把枪
+  if (swap) for (const o of d.props) if (looksLikeWeapon(o)) o.visible = false;
   // the other student's motion can't hold the model's props, so prop-made accessories go with them;
   // the motion student's own prop-made accessories (Serina (Christmas)'s gift bag) come with its props
   for (const o of model.accessories) o.visible = mode === "all" && !o.userData.switchHidden && !(swap && o.userData.fromProp) && !unused.has(o);
@@ -2564,6 +2570,8 @@ async function load(modelEntry, motionEntry, wantAnim) {
       applyGunDonor();
     }
     setClips(wantAnim);
+    // 动作互换时模型自带武器要重新挂到手上（swap 非空且没在借别人的枪）
+    attachOwnWeaponToHand();
     syncCafeOptions();
     $("retarget-note").classList.add("hidden");
     updateChips();
@@ -2658,7 +2666,7 @@ function setLab(on) {
   $("lab-dialog")?.close();
   try { if (on) localStorage.setItem(LAB_KEY, "1"); else localStorage.removeItem(LAB_KEY); } catch {}
   if (on && model) { fillHaloDonors(); fillGunDonors(); }
-  if (!on) { clearGunDonorClones(); gunBorrow = ""; if (model) { const sel = $("gun-src"); if (sel) sel.value = ""; applyOptionalProps(); } }
+  if (!on) { clearGunDonorClones(); gunBorrow = ""; if (model) { const sel = $("gun-src"); if (sel) sel.value = ""; applyOptionalProps(); attachOwnWeaponToHand(); } }
 }
 // 换父节点但保持世界变换不变（否则遇到父级带缩放的骨骼，光环会被放大成巨型圆环）
 function reparentKeepWorld(obj, newParent) {
@@ -2801,6 +2809,50 @@ function syncBorrowedWeapons() {
   else hideOwnWeapons();
 }
 
+// ---------- 动作互换时保留模型自带的枪械 ----------
+// 互换动作后，模型的武器骨骼（Bip001_Weapon）不在动作来源的骨骼表里，自带武器要么停在胯部、
+// 要么被 bindSwap 隐藏掉。这里按「实验区借枪」的同一套手骨挂载，把自带武器副本钉到模型右手上。
+let ownWeaponClones = [];
+function clearOwnWeaponClones() {
+  for (const c of ownWeaponClones) c.parent?.remove(c);
+  ownWeaponClones = [];
+}
+function attachOwnWeaponToHand() {
+  clearOwnWeaponClones();
+  if (!model || !swap || gunBorrow || propsMode() === "none") return;
+  const hand = handBoneOf(model.root);
+  const handRest = hand && model.rest.get(hand)?.w;
+  if (!handRest) return;
+  const from = handRest.clone().invert();
+  const meshes = ownWeaponMeshes().filter((o) => o.geometry && !o.userData.switchHidden);
+  for (const m of meshes) {
+    const rw = model.restWorld?.get(m) ?? m.matrixWorld;
+    const clone = new THREE.Mesh(m.geometry, m.material);
+    clone.name = m.name ? `${m.name}_hand` : "own-weapon";
+    clone.frustumCulled = false;
+    clone.visible = true;
+    new THREE.Matrix4().multiplyMatrices(from, rw).decompose(clone.position, clone.quaternion, clone.scale);
+    // 与实验区借枪相同的握持修正：位置钉在手掌中心附近，只保留相对手的朝向
+    clone.position.set(0, -0.05, 0.03);
+    clone.rotateZ(Math.PI / 2);
+    clone.updateMatrix();
+    hand.add(clone);
+    ownWeaponClones.push(clone);
+  }
+  if (meshes.length) vmGun(`own:${meshes.length}:${hand.name || hand.type}`);
+}
+
+// 道具下拉切换（全部显示/无）或动作来回切换时，自动挂上/摘掉「模型自带」的枪
+function syncOwnWeaponClones() {
+  if (!model || !swap || gunBorrow || propsMode() === "none") {
+    if (ownWeaponClones.length) clearOwnWeaponClones();
+    return;
+  }
+  if (ownWeaponClones.length) return;
+  if (!ownWeaponMeshes().some((o) => o.geometry && !o.userData.switchHidden)) return;
+  attachOwnWeaponToHand();
+}
+
 function fillGunDonors() {
   const sel = $("gun-src");
   if (!sel) return;
@@ -2831,9 +2883,10 @@ async function applyGunDonor() {
   const pick = sel?.value ?? "";
   const token = ++gunDonorToken;
   clearGunDonorClones();
+  clearOwnWeaponClones();
   gunBorrow = pick;
   if (!model) return;
-  if (!pick) { applyOptionalProps(); return; }
+  if (!pick) { applyOptionalProps(); attachOwnWeaponToHand(); return; }
   if (pick === "off") { hideOwnWeapons(); return; }
   const entry = byName.get(pick);
   if (!entry) { gunBorrow = ""; return; }
@@ -2896,6 +2949,9 @@ try {
         })(),
       };
     }),
+    ownClones: ownWeaponClones.length,
+    ownCloneNames: ownWeaponClones.map((c) => c.name).slice(0, 8),
+    donorProps: swap ? { total: swap.donor.props.length, visible: swap.donor.props.filter((o) => o.visible).map((o) => o.name).slice(0, 8) } : null,
   });
 } catch {}
 
