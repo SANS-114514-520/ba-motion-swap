@@ -4,8 +4,8 @@
 //   2. 图标、vendor 按需缓存：图标跨版本保留（换版本不用重下几百张图），vendor 跟着版本走；
 //   3. 用户点「离线保存」时，把 vendor + 全部图标 + 外壳一次性抓全，之后整个站可离线使用。
 // 模型文件（/models/、/m/）不归 SW 管：app.js 自己把它们存在 ba-models-v1 里，避免双份占用。
-// 版本号由构建脚本替换（mxw5gjvs），发新版时 activate 会清掉旧外壳缓存。
-const VERSION = "mxw5gjvs";
+// 版本号由构建脚本替换（mxxf2go8），发新版时 activate 会清掉旧外壳缓存。
+const VERSION = "mxxf2go8";
 const CACHE = "ba-shell-" + VERSION;
 const ASSETS = "ba-assets-v1";
 const META = "ba-offline-meta";
