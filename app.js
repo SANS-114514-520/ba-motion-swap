@@ -2,7 +2,7 @@ import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "./vendor/addons/environments/RoomEnvironment.js";
-import { zhClip, zhInteractionName, zhVictoryVariant } from "./labels-zh.js?v=mxxf2go8";
+import { zhClip, zhInteractionName, zhVictoryVariant } from "./labels-zh.js?v=my09pjpb";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -190,14 +190,14 @@ const mirrorList = (path) => {
     `https://ghproxy.net/${raw}`,
   ];
 };
-const namesZh = await fetch("./names-zh.json?v=mxxf2go8").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
-const furnitureZh = await fetch("./furniture-zh.json?v=mxxf2go8").then((r) => r.json()).catch(() => ({}));
+const namesZh = await fetch("./names-zh.json?v=my09pjpb").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
+const furnitureZh = await fetch("./furniture-zh.json?v=my09pjpb").then((r) => r.json()).catch(() => ({}));
 // 学院表：{ base 名: millennium|trinity|... }，由 tools/build-schools-zh.mjs 用古书馆 kivo.wiki 的学生数据生成
-const schoolsZh = await fetch("./schools-zh.json?v=mxxf2go8").then((r) => r.json()).catch(() => ({}));
+const schoolsZh = await fetch("./schools-zh.json?v=my09pjpb").then((r) => r.json()).catch(() => ({}));
 // 站点自托管清单：本部署的 models/ 目录里实际带了哪些文件（由 tools/sync-v3.mjs 生成）。
 // 只有出现在这个清单里的模型才会先尝试同源下载，避免每个模型都吃一次 404。
 // 历史上这个文件是纯数组，新脚本写成 { base, files }，两种都认。
-const hostedList = await fetch("./models-hosted.json?v=mxxf2go8")
+const hostedList = await fetch("./models-hosted.json?v=my09pjpb")
   .then((r) => (r.ok ? r.json() : []))
   .catch(() => []);
 const hostedModels = new Set(Array.isArray(hostedList) ? hostedList : (hostedList?.files ?? []));
@@ -3436,6 +3436,9 @@ function framePosedModel(moveCamera, steady) {
   const box = new THREE.Box3();
   const v = new THREE.Vector3();
   const frameRoots = [model.root, ...cafeLook().puppets.map((p) => p.root).filter((r) => r.visible)];
+  // 互动场景里的家具 / 其他学生刚加载时骨骼的 matrixWorld 还没刷新，直接按蒙皮顶点采样会把包围盒
+  // 算飞（相机被拉到极远、人物缩成小点、整体错位）——先把每棵树的矩阵刷新一遍再量
+  for (const fr of frameRoots) fr.updateMatrixWorld(true);
   for (const fr of frameRoots) fr.traverse((o) => {
     if (!o.isMesh || o.userData.isOutline || !o.visible || model.props.includes(o)) return;
     const pos = o.geometry.attributes.position, used = drawnVertices(o.geometry), count = used ? used.length : pos.count;
@@ -3453,7 +3456,10 @@ function framePosedModel(moveCamera, steady) {
   const h = Math.max(size.y, size.x * 0.8, 0.1);
   const panel = $("controls").offsetHeight ? $("controls").offsetHeight + 12 : 0;
   const usable = Math.max(0.35, 1 - panel / mainSize().h);
-  const dist = (h / 2) / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * 1.15 / usable;
+  // 竖屏时横向视野窄得多，只按高度算距离会把宽场景（家具互动、多人胜利）裁掉
+  const vHalf = THREE.MathUtils.degToRad(camera.fov / 2);
+  const hHalf = Math.atan(Math.tan(vHalf) * Math.max(0.2, camera.aspect));
+  const dist = Math.max(size.y / 2 / Math.tan(vHalf), size.x / 2 / Math.tan(hHalf), 0.01) * 1.15 / usable;
   const last = lastFraming, tol = last && last.dist * 0.002;
   const untouched = last && camera.position.distanceTo(last.position) < tol && controls.target.distanceTo(last.target) < tol;
   const close = untouched && Math.abs(dist / last.dist - 1) < STEADY && center.distanceTo(last.target) < STEADY * last.dist;
@@ -4262,9 +4268,11 @@ async function fetchAsset(path, signal) {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const blob = await res.blob();
       if (blob.size < 12) throw new Error("内容不完整");
-      // 镜像站 404 时会回 HTML，别把它当 JSON 缓存下来
-      const head = new TextDecoder().decode(await blob.slice(0, 32).arrayBuffer()).trimStart();
-      if (!/^[{[]/.test(head)) throw new Error("不是 JSON");
+      // 镜像站 404 时会回 HTML，别把它当 JSON 缓存下来（只对 .json 检查；.glb 是二进制）
+      if (/\.json$/i.test(path)) {
+        const head = new TextDecoder().decode(await blob.slice(0, 32).arrayBuffer()).trimStart();
+        if (!/^[{[]/.test(head)) throw new Error("不是 JSON");
+      }
       void cachePut(key, blob);
       return blob.arrayBuffer();
     } catch (e) {
@@ -5881,7 +5889,7 @@ async function refreshVoiceCachedSet() {
 function loadVoicesManifest() {
   if (voicesManifest) return Promise.resolve(voicesManifest);
   if (!voicesManifestPromise) {
-    voicesManifestPromise = fetch("./voices.json?v=mxxf2go8")
+    voicesManifestPromise = fetch("./voices.json?v=my09pjpb")
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`voices.json ${r.status}`))))
       .then((j) => (voicesManifest = j?.models ?? j ?? {}))
       .catch((e) => { voicesManifestError = true; console.warn("语音清单加载失败：", e); return (voicesManifest = {}); });
@@ -5890,7 +5898,7 @@ function loadVoicesManifest() {
 }
 function loadVoiceData(id) {
   if (voiceDataCache.has(id)) return Promise.resolve(voiceDataCache.get(id));
-  const url = `./voices/${id}.json?v=mxxf2go8`;
+  const url = `./voices/${id}.json?v=my09pjpb`;
   const cacheKey = new URL(`./voices/${id}.json`, location.href).href;
   return (async () => {
     let data = null;
