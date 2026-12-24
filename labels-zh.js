@@ -163,3 +163,56 @@ export function zhVictoryVariant(variant) {
   if (!variant) return "";
   return VICTORY_VARIANTS_ZH[variant] ?? variant;
 }
+
+
+// ---------- 环境模型（Boss / 背景 NPC / 召唤物）名 ----------
+// 上游 models.json 的 environments 用内部 id 当 name（binah_colour / droid_helmet_ar …）。
+// 只翻译认得出的词；只要有一个词不认识就保留原 id，避免出现半中半英。
+const ENV_WORDS = {
+  binah: "比纳", chesed: "切赛德", hod: "霍德", kuro: "黑", shiro: "白", goz: "果滋",
+  hieronymus: "希罗尼穆斯", kether: "凯特尔", labor: "拉博尔", kaiten: "回转", kaitenfx: "回转特效",
+  kaitenranger: "回转战队", goliath: "歌利亚", hovercraft: "气垫船", flavia: "弗拉维亚",
+  perorozilla: "佩洛洛吉拉", peroro: "佩洛洛", meca: "机械", crocodile: "鳄鱼", usagibot: "兔子机器人",
+  kumabotpapa: "熊爸爸机器人", atrahasisark: "阿特拉哈西斯方舟", unnamedguardian: "无名的守护者",
+  decagram: "十芒星", guardtower: "警戒塔", temporarytower: "临时塔", tower: "塔", guard: "守卫",
+  guardian: "守护者", cannon: "加农炮", railgun: "电磁炮", vulcan: "机枪", emp: "电磁脉冲",
+  core: "核心", subcore: "副核心", phase: "阶段", drone: "无人机", droid: "机械兵", tank: "坦克",
+  heavytank: "重型坦克", lighttank: "轻型坦克", sweeper: "清扫者", turret: "炮塔", twins: "双子",
+  heli: "直升机", armorcar: "装甲车", armoredcar: "装甲车", police: "警察", valkyrie: "女武神",
+  helmet: "头盔团", blackmarket: "黑市", kaiserpmc: "凯撒 PMC", yoheki: "黄泉", millennium: "千年",
+  millenium: "千年", highlander: "海兰德", redwinter: "红冬", trinity: "三一", gehenna: "格黑娜",
+  arius: "阿里乌斯", decagram_guard: "十芒星守卫", soldier: "士兵", gang: "帮派", thug: "恶徒",
+  guard_hg: "守卫·手枪", guard_ar: "守卫·步枪", guard_rl: "守卫·火箭筒", guard_sg: "守卫·霰弹枪",
+  "ar": "步枪", "hg": "手枪", "mg": "机枪", "sg": "霰弹枪", "smg": "冲锋枪", "sr": "狙击步枪",
+  "rl": "火箭筒", "ft": "火焰喷射器", "gl": "榴弹发射器", "cannon2": "加农炮",
+  original: "原版", colour: "色彩", color: "色彩", street: "街头", indoor: "室内", outdoor: "室外",
+  insane: "疯狂", event: "活动", tails: "尾巴", steel: "钢铁", choir: "唱诗班", soldier2: "士兵",
+  obelisk: "方尖碑", object: "物体", heater: "加热器", subcore_blue: "副核心（蓝）", supportdrone: "支援无人机",
+  righthand: "右手", variation: "变体", brakelever: "刹车杆", monkey: "猴子", monkeybomb: "猴子炸弹",
+  haunted: "幽灵", daruma: "达摩", doll: "玩偶", king: "之王", snake: "蛇", umbrella: "伞", lantern: "灯笼",
+  eyes: "之眼", guardian2: "守护者", black: "黑", green: "绿", pink: "粉", red: "红", yellow: "黄",
+  white: "白", blue: "蓝", gray: "灰", darkblue: "深蓝", brown: "棕", mint: "薄荷", neon: "霓虹",
+  lightarmor: "轻甲", machine: "机械", terror: "恐怖", final: "最终", start: "开始", unarmed: "无武装",
+  taser: "电击枪", sweeper2: "清扫者", boxcat: "箱猫", hippie: "嬉皮士", thin: "瘦身", sportsfesta: "运动会",
+  bgnpc: "背景 NPC", cheerup: "应援", flag: "旗帜", idle: "待机", talking: "交谈", stand: "站立",
+  cheerup2: "应援", "01": "01", "02": "02", "03": "03", "04": "04", "05": "05", "06": "06",
+  mimesis: "拟态", powerloader: "动力装载机", crusader: "十字军", aparche: "阿帕奇", story: "剧情",
+  cat: "猫", highlander2: "海兰德", turret2: "炮塔", statue: "雕像", sentrygun: "哨戒炮", totem: "图腾",
+  timeattack: "限时", utaha: "歌原", "a": "A", "b": "B", "c": "C", "d": "D", "e": "E",
+  yustuinaswim: "尤斯缇娜（泳装）", summoned: "召唤物", "kaitenfx01": "回转特效 01",
+  kaitenfx_mk0: "回转特效 Mk0", "kaitenfx_mk0_street": "回转特效 Mk0·街头",
+};
+
+export function zhEnvName(e) {
+  const raw = e?.name ?? e?.id ?? "";
+  if (!raw) return "";
+  const parts = String(raw).split(/[_\s]+/).filter(Boolean);
+  const out = [];
+  for (const p of parts) {
+    if (ENV_WORDS[p]) { out.push(ENV_WORDS[p]); continue; }
+    const m = p.match(/^([a-z]+?)(\d{1,2})$/);
+    if (m && ENV_WORDS[m[1]]) { out.push(ENV_WORDS[m[1]] + m[2]); continue; }
+    return raw;
+  }
+  return out.join("·");
+}

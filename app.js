@@ -2,7 +2,7 @@ import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "./vendor/addons/environments/RoomEnvironment.js";
-import { zhClip, zhInteractionName, zhVictoryVariant } from "./labels-zh.js?v=my1gz5ma";
+import { zhClip, zhInteractionName, zhVictoryVariant, zhEnvName } from "./labels-zh.js?v=mxmy1p8jsm";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -190,14 +190,14 @@ const mirrorList = (path) => {
     `https://ghproxy.net/${raw}`,
   ];
 };
-const namesZh = await fetch("./names-zh.json?v=my1gz5ma").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
-const furnitureZh = await fetch("./furniture-zh.json?v=my1gz5ma").then((r) => r.json()).catch(() => ({}));
+const namesZh = await fetch("./names-zh.json?v=mxmy1p8jsm").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
+const furnitureZh = await fetch("./furniture-zh.json?v=mxmy1p8jsm").then((r) => r.json()).catch(() => ({}));
 // 学院表：{ base 名: millennium|trinity|... }，由 tools/build-schools-zh.mjs 用古书馆 kivo.wiki 的学生数据生成
-const schoolsZh = await fetch("./schools-zh.json?v=my1gz5ma").then((r) => r.json()).catch(() => ({}));
+const schoolsZh = await fetch("./schools-zh.json?v=mxmy1p8jsm").then((r) => r.json()).catch(() => ({}));
 // 站点自托管清单：本部署的 models/ 目录里实际带了哪些文件（由 tools/sync-v3.mjs 生成）。
 // 只有出现在这个清单里的模型才会先尝试同源下载，避免每个模型都吃一次 404。
 // 历史上这个文件是纯数组，新脚本写成 { base, files }，两种都认。
-const hostedList = await fetch("./models-hosted.json?v=my1gz5ma")
+const hostedList = await fetch("./models-hosted.json?v=mxmy1p8jsm")
   .then((r) => (r.ok ? r.json() : []))
   .catch(() => []);
 const hostedModels = new Set(Array.isArray(hostedList) ? hostedList : (hostedList?.files ?? []));
@@ -359,7 +359,8 @@ $("tab-voice").addEventListener("click", () => setPickMode("voice"));
 let modelTags = new Map();
 const FILTER_KEY = "ba-viewer-filters";
 const FILTER_BOXES = ["f-downloaded", "f-furniture", "f-victory", "f-shared", "f-extras"];
-const isNpc = (m) => typeof m.icon === "string" || /\((Boss|Raid)\)$|\bMob$/.test(m.name);
+// a hand-saved icon means a character SchaleDB has no student for, except students too new for it (student: true)
+const isNpc = (m) => !m.student && (typeof m.icon === "string" || /\((Boss|Raid)\)$|\bMob$/.test(m.name));
 function filterState() {
   const s = Object.fromEntries(FILTER_BOXES.map((id) => [id, $(id).checked]));
   s.type = document.querySelector('input[name="f-type"]:checked')?.value ?? "all";
@@ -1072,7 +1073,9 @@ const BODY_NAME = /body|face|hair|eyemouth|eyebrow|^mouth_|halo|_eye|_mesh$/i;
 // "Mouth_401", and a second body's own set as "Mouth2_401" (Shigure (Hot Spring)'s cut-in body, Tsukuyo's disguise).
 // Flipped shapes are "Mouth_603_Flipped", except Reisa (Magical)'s "Mouth_603_flip" (apparently a typo in the game's own files).
 const MOUTH = /^Mouth\d*_(\d+(?:_Flipped|_flip)?)$/i;
-const mouthCode = (m) => m[1].replace(/_flip(ped)?$/i, "_Flipped"); // one spelling for both
+// One spelling for both flips, and no leading zeros: Anna's, Tsumugi's and a few others' tiles are "Mouth_000" and
+// "Mouth_004" where the motions ask for 0 and 4.
+const mouthCode = (m) => m[1].replace(/_flip(ped)?$/i, "_Flipped").replace(/^0+(?=\d)/, "");
 
 function isProp(o) {
   const mats = [o.material].flat().map((m) => m?.name ?? "").join(" ");
@@ -1149,6 +1152,10 @@ function budgetTextures(root) {
   });
 }
 
+// The MX hair highlight is drawn as a band over the top of the head (the game takes it from a highlight mask the
+// exported models don't have). Over hair whose texture holds a dark-roots gradient on the crown (Mami's bleached
+// hair), that band paints the roots over; in the game they show, so these models get no band.
+const NO_HAIR_RING = new Set(["Mami"]);
 function makePuppet(gltf, entry) {
   const root = gltf.scene;
   budgetTextures(root);
@@ -1172,31 +1179,54 @@ function makePuppet(gltf, entry) {
   captureRest();
   const head = bones.get("Bip001_Head");
   const feet = ["Bip001_L_Foot", "Bip001_R_Foot"].map((n) => bones.get(n)).filter(Boolean);
-  const floorOf = () => (feet.length ? Math.min(...feet.map((f) => rest.get(f).wp.y)) : 0);
-  // Some models are exported lying down (Reisa (Magical)): their bind pose is not a standing pose, so height and
-  // swap ratios come out wrong. Take a standing frame from an idle clip as the rest pose for those.
-  if (head && feet.length) {
-    const mid = new THREE.Vector3();
-    for (const f of feet) mid.add(rest.get(f).wp);
-    mid.divideScalar(feet.length);
-    const vertical = rest.get(head).wp.y - floorOf();
-    const length = rest.get(head).wp.distanceTo(mid);
-    if (vertical < 0.55 * length) {
-      const idle = ["Normal_Idle", "Cafe_Idle", "Formation_Idle"].map((n) => gltf.animations.find((a) => a.name === n)).find(Boolean)
-        ?? gltf.animations.find((a) => /idle/i.test(a.name));
-      if (idle) {
-        const probe = new THREE.AnimationMixer(root);
-        const act = probe.clipAction(idle);
-        act.play();
-        probe.update(0.0001);
-        captureRest();
-        act.stop();
-        probe.uncacheRoot(root);
+  let floor = feet.length ? Math.min(...feet.map((f) => rest.get(f).wp.y)) : 0;
+  let height = head ? Math.max(0.01, rest.get(head).wp.y - floor) : 1;
+  // A model whose file rest pose isn't standing (Reisa (Magical)'s nodes rest on her side: head 6 cm up, so
+  // "height" 0.025) takes its skin's bind pose as the reference instead, which stands like everyone's. Motion swaps
+  // scale and turn by this pose: lying, a student taking her place in a victory was thrown ~10 m away. Nodes
+  // that aren't joints (her Bip001) are placed to fit the joints under them.
+  if (head && height < 0.2) {
+    // every skin's joints (her face skin holds the right eye's bones)
+    const bind = new Map();
+    root.traverse((o) => {
+      if (!o.isSkinnedMesh) return;
+      o.skeleton.bones.forEach((b, i) => { if (!bind.has(b)) bind.set(b, o.bindMatrix.clone().multiply(o.skeleton.boneInverses[i].clone().invert())); });
+    });
+    // the bind pose is in the skin's own frame, z up (Unity's, as the exports' bone_root turns it -90 deg about x):
+    // into the model's, y up (Aru's bind head (0, -0.01, 0.66) is his rest head (0, 0.66, 0.01))
+    if (bind.has(head)) {
+      const into = root.matrixWorld.clone().multiply(new THREE.Matrix4().makeRotationX(-Math.PI / 2));
+      for (const [b, w] of bind) bind.set(b, into.clone().multiply(w));
+      const saved = [];
+      root.traverse((o) => saved.push([o, o.position.clone(), o.quaternion.clone(), o.scale.clone()]));
+      const m = new THREE.Matrix4(), want = new THREE.Matrix4(), s = new THREE.Vector3();
+      root.traverse((o) => {
+        if (o === root || !o.parent) return;
+        let w = bind.get(o);
+        if (!w) { // not a joint: from a joint child's bind pose and its local offset
+          const c = o.children.find((k) => bind.has(k));
+          if (!c) return;
+          w = bind.get(c).clone().multiply(m.compose(c.position, c.quaternion, c.scale).invert());
+        }
+        o.parent.updateWorldMatrix(true, false);
+        want.copy(o.parent.matrixWorld).invert().multiply(w).decompose(o.position, o.quaternion, s);
+        o.updateMatrixWorld(true);
+      });
+      root.updateMatrixWorld(true);
+      for (const b of rest.keys()) {
+        rest.set(b, {
+          p: b.position.clone(), q: b.quaternion.clone(), s: b.scale.clone(),
+          wp: b.getWorldPosition(new THREE.Vector3()), wq: b.getWorldQuaternion(new THREE.Quaternion()),
+          w: b.matrixWorld.clone(), pw: b.parent ? b.parent.matrixWorld.clone() : new THREE.Matrix4(),
+        });
       }
+      for (const [o, pp, q, sc] of saved) { o.position.copy(pp); o.quaternion.copy(q); o.scale.copy(sc); }
+      root.updateMatrixWorld(true);
+      floor = feet.length ? Math.min(...feet.map((f) => rest.get(f).wp.y)) : 0;
+      height = Math.max(0.01, rest.get(head).wp.y - floor);
     }
   }
-  const floor = floorOf();
-  const height = head ? Math.max(0.01, rest.get(head).wp.y - floor) : 1;
+
 
   const p = { entry, root, bones, rest, height, floor, mixer: new THREE.AnimationMixer(root), clips: gltf.animations,
               toonables: [], outlines: [], props: [], mouths: new Map(), haloMeshes: [], haloRoots: [], optional: [],
@@ -1282,6 +1312,7 @@ function makePuppet(gltf, entry) {
     o.userData.toonMat = toonFor(src, isHalo);
     o.userData.mxPart = mxPart;
     o.userData.mxMat = createMxMaterial(src, mxPart);
+    if (mxPart === "hair" && NO_HAIR_RING.has(entry?.name)) o.userData.mxMat.uniforms.uHairSpecLeveler = { value: 0 };
     p.toonables.push(o);
     const faceDetail = src.alphaTest > 0 || src.transparent || /eye|mouth|brow|halo/i.test(src.name + " " + o.name);
     if (!faceDetail) p.outlines.push(addOutline(o, src, mxPart));
@@ -1521,7 +1552,8 @@ function applyAlternates() {
     const { nodeName, propertyName } = THREE.PropertyBinding.parseTrackName(t.name);
     if (propertyName === "morphTargetInfluences") driven.add(nodeName);
   }
-  for (const m of alts) m.userData.altDriven = driven.has(m.name);
+  // (show/hide part tracks, rendererTracks, bind by uuid: Kisaki's Body02)
+  for (const m of alts) m.userData.altDriven = driven.has(m.name) || driven.has(m.uuid);
   updateAlternates();
 }
 // every frame: a driven alternate is drawn only while its switch is on. Collapsed (weight 1), its vertices
@@ -2120,8 +2152,7 @@ function bindSwap(model, donor) {
     order.push(entry);
   });
 
-  const idle = ["Cafe_Idle", "Normal_Idle", "Formation_Idle"].map((n) => model.clips.find((c) => c.name === n)).find(Boolean)
-    ?? model.clips[0];
+  const idle = idleClip(model.clips) ?? model.clips[0];
   const sharedTraits = order.filter((m) => m.src && idle && nodesOf(idle).has(m.t.name) && isEarOrTail(m.t, model));
 
   // Props: hide the model's, show only the donor's props (the donor's body stays hidden).
@@ -2621,13 +2652,20 @@ async function load(modelEntry, motionEntry, wantAnim) {
   }
 }
 
+// the clip a model starts on: students' cafe idle, else a battle idle; enemy models name theirs after the prefab
+// ("Soldier_Helmet_AR_Normal_Idle"), so the suffix counts too
+const IDLES = ["Cafe_Idle", "Normal_Idle", "Formation_Idle"];
+function idleClip(clips) {
+  return IDLES.map((n) => clips.find((c) => c.name === n)).find(Boolean)
+    ?? IDLES.map((n) => clips.find((c) => c.name.endsWith("_" + n))).find(Boolean);
+}
 function setClips(wantAnim) {
   const clips = driver().clips;
   const sel = $("anim");
   sel.replaceChildren(...clips.map((c) => new Option(zhClip(c.name, furnitureZh), c.name)));
   if (!clips.length) sel.append(new Option(t("controls.noAnimations"), ""));
   sel.disabled = !clips.length;
-  const pick = [wantAnim, "Cafe_Idle", "Normal_Idle", "Formation_Idle"].find((n) => n && clips.some((c) => c.name === n));
+  const pick = (wantAnim && clips.some((c) => c.name === wantAnim) ? wantAnim : null) ?? idleClip(clips)?.name;
   playClip(pick ?? clips[0]?.name);
   rebuildPreviews();
   if (model.needsFraming) {
@@ -3460,6 +3498,18 @@ function frameModel(moveCamera = true, steady = false) {
   step(0);
   withSelectedMouth(() => framePosedModel(moveCamera, steady));
 }
+// Where the camera starts: in front (+Z), unless the face points well away from it, as enemy models do in their
+// battle idles (side-on, aiming): then in front of the face. The head bone's +Y is its forward.
+const FACE_TURN = THREE.MathUtils.degToRad(30);
+function faceYaw() {
+  const head = model.root.getObjectByName("Bip001_Head");
+  if (!head) return 0;
+  head.updateWorldMatrix(true, false);
+  const f = new THREE.Vector3(0, 1, 0).applyQuaternion(head.getWorldQuaternion(new THREE.Quaternion()));
+  if (Math.hypot(f.x, f.z) < 0.3) return 0; // looking straight up or down
+  const yaw = Math.atan2(f.x, f.z);
+  return Math.abs(yaw) > FACE_TURN ? yaw : 0;
+}
 function framePosedModel(moveCamera, steady) {
   model.root.updateMatrixWorld(true);
   const box = new THREE.Box3();
@@ -3482,7 +3532,8 @@ function framePosedModel(moveCamera, steady) {
   if (box.isEmpty()) box.setFromObject(model.root);
   const size = box.getSize(new THREE.Vector3());
   const center = box.getCenter(new THREE.Vector3());
-  const h = Math.max(size.y, size.x * 0.8, 0.1);
+  const h = Math.max(size.y, Math.max(size.x, size.z) * 0.8, 0.1);
+  const yaw = cafe ? 0 : faceYaw();
   const panel = $("controls").offsetHeight ? $("controls").offsetHeight + 12 : 0;
   const usable = Math.max(0.35, 1 - panel / mainSize().h);
   // 竖屏时横向视野窄得多，只按高度算距离会把宽场景（家具互动、多人胜利）裁掉
@@ -3494,7 +3545,7 @@ function framePosedModel(moveCamera, steady) {
   const close = untouched && Math.abs(dist / last.dist - 1) < STEADY && center.distanceTo(last.target) < STEADY * last.dist;
   if (moveCamera && !(steady && close)) {
     controls.target.copy(center);
-    camera.position.set(center.x, center.y + h * 0.05, center.z + dist);
+    camera.position.set(center.x + Math.sin(yaw) * dist, center.y + h * 0.05, center.z + Math.cos(yaw) * dist);
     camera.near = dist / 100;
     camera.far = Math.max(dist * 20, envReach());
     camera.updateProjectionMatrix();
@@ -4333,7 +4384,13 @@ const furnitureEnvs = (() => {
       byId.set(it.furnitureId, { id: it.furnitureId, glb: it.furnitureGlb, name: zhInteractionName(it, furnitureZh, furnitureNames), en });
     }
   }
-  return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, "zh-Hans-CN"));
+  const sorted = (list) => list.sort((a, b) => a.name.localeCompare(b.name));
+  // after the furniture: models that only make sense as scenery (most bosses, background NPCs, summons),
+  // listed in models.json as { id, name, file, kind, clip? }
+  const extra = (manifest.environments ?? []).filter((e) => e?.id && e.file)
+    .map((e) => ({ id: e.id, glb: e.file, name: zhEnvName(e), en: e.name ?? e.id, kind: e.kind ?? "", clip: e.clip ?? null }));
+  const kinds = ["boss", "npc", "summon"], rank = (e) => (kinds.indexOf(e.kind) + 1 || kinds.length + 1);
+  return [...sorted([...byId.values()]), ...sorted(extra).sort((a, b) => rank(a) - rank(b))];
 })();
 // how far the camera must see to take in the whole environment (0: none)
 function envReach() {
@@ -4487,8 +4544,9 @@ async function pickEnv(key, save = true) {
   // environment itself would barely show on dark furniture and not at all in the MX shader, and doubled up with it
   env.content.traverse((o) => { if (o.isMesh) o.castShadow = o.receiveShadow = false; });
   envRoot.add(env.content);
-  // furniture: its idle loop if it has one; uploads: their first animation
-  const clip = env.clips.find((c) => /_Idle$/i.test(c.name)) ?? env.clips[0];
+  // the clip the entry names (a background NPC's file holds every crowd motion), else furniture's idle loop
+  // if it has one; uploads: their first animation
+  const clip = env.clips.find((c) => c.name === furn?.clip) ?? env.clips.find((c) => /_Idle$/i.test(c.name)) ?? env.clips[0];
   if (clip) {
     env.mixer = env.puppet?.mixer ?? new THREE.AnimationMixer(env.content);
     env.action = env.mixer.clipAction(clip);
@@ -4669,7 +4727,7 @@ function syncFurnGrid() {
       b.tabIndex = 0;
       b.title = f.name;
       b.dataset.id = f.id;
-      b.dataset.search = `${f.name} ${f.en ?? ""} ${f.id}`.toLowerCase();
+      b.dataset.search = `${f.name} ${f.en ?? ""} ${f.id} ${f.kind ?? ""}`.toLowerCase();
       const img = document.createElement("img");
       img.loading = "lazy";
       img.alt = "";
@@ -4814,14 +4872,62 @@ function mouthTracks(p, slot) {
     }
   }
   evs.sort((x, y) => x.t - y.t);
+  // a code past a 4x4 mouth sheet (Izuna's, Hina's) wraps round it as the game's repeating texture does: Koyuki
+  // (Pajama)'s 305 is 301
+  const grid = codes.every((c) => parseInt(c, 10) % 100 < 4 && parseInt(c, 10) < 400) ? 4 : 8;
+  const wrap = (code) => {
+    const n = parseInt(code, 10), rest = code.replace(/^\d+/, "");
+    return `${(Math.floor(n / 100) % grid) * 100 + (n % 100) % grid}${rest}`;
+  };
   const times = [0], shown = [def];
-  for (const { t, code } of evs) {
+  for (const { t, code: asked } of evs) {
+    const code = p.mouths.has(asked) ? asked : wrap(asked);
     const c = p.mouths.has(code) ? code : shown[shown.length - 1]; // shape missing from this model: keep the last one
     if (t <= times[times.length - 1] + 1e-6) shown[shown.length - 1] = c;
     else { times.push(t); shown.push(c); }
   }
   return [...p.mouths, ...(p.mouthExtras ?? [])].map(([code, mesh]) => new THREE.NumberKeyframeTrack(
     `${mesh.name}.morphTargetInfluences`, times, shown.map((c) => (c === code ? 0 : 1)), THREE.InterpolateDiscrete));
+}
+// Parts shown and hidden by the slot's AniEvt_Enable/DisableChildRenderer events (the export names the part:
+// rendererName), e.g. Chiaki's "><" face (CH0238_Face02) for her flowers on the noticeboard, Kisaki's second body.
+// A part with the models' hide morph (weight 1 = hidden) gets a morph track like the mouths; one without, a visibility
+// track. three.js may have renamed the mesh (CH0238_Face01_1 next to an empty node of that name; a mesh with several
+// materials loads as parts _1, _2…), so its parts are found by name.
+function rendererTracks(p, slot) {
+  const evs = [];
+  for (const seg of slot.segments) {
+    const ts = seg.timeScale || 1, a = seg.clipIn || 0, b = a + seg.duration * ts;
+    for (const e of slot.events ?? []) {
+      if (!e.rendererName || e.clip !== seg.clip || e.time < a - 1e-6 || e.time >= b) continue;
+      const on = e.function === "AniEvt_EnableChildRenderer" ? true : e.function === "AniEvt_DisableChildRenderer" ? false : null;
+      if (on != null) evs.push({ t: seg.start + (e.time - a) / ts, name: e.rendererName, on });
+    }
+  }
+  if (!evs.length) return [];
+  evs.sort((x, y) => x.t - y.t);
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const tracks = [];
+  for (const name of new Set(evs.map((e) => e.name))) {
+    const re = new RegExp(`^${esc(name)}(_\\d+)?$`);
+    const parts = [];
+    p.root.traverse((o) => { if (o.isMesh && !o.userData.isOutline && (re.test(o.name) || re.test(o.parent?.name ?? ""))) parts.push(o); });
+    if (!parts.length) { console.debug("[cafe] part not found:", name); continue; }
+    for (const o of parts) {
+      const morph = o.morphTargetInfluences?.length > 0;
+      // before its first event a part keeps the model's own state
+      const times = [0], vals = [morph ? o.morphTargetInfluences[0] < 0.5 : o.visible];
+      for (const e of evs) {
+        if (e.name !== name) continue;
+        if (e.t <= times[times.length - 1] + 1e-6) vals[vals.length - 1] = e.on;
+        else { times.push(e.t); vals.push(e.on); }
+      }
+      tracks.push(morph
+        ? new THREE.NumberKeyframeTrack(`${o.uuid}.morphTargetInfluences`, times, vals.map((v) => (v ? 0 : 1)), THREE.InterpolateDiscrete)
+        : new THREE.BooleanKeyframeTrack(`${o.uuid}.visible`, times, vals));
+    }
+  }
+  return tracks;
 }
 function furniturePuppet(gltf, id) {
   const root = gltf.scene;
@@ -4871,7 +4977,7 @@ async function buildOther(it, clipName, slot, anims, entry) {
     } catch (e) { disposePuppet(donor); throw e; }
   }
   const clip = new THREE.AnimationClip(clipName, it.duration,
-    [...toTracks(spliceTracks(anims ?? donor.clips, slot.segments, fitsUnder(donor.root))), ...(it.kind === "victory" || it.kind === "field" ? [] : mouthTracks(donor, slot))]);
+    [...toTracks(spliceTracks(anims ?? donor.clips, slot.segments, fitsUnder(donor.root))), ...(it.kind === "victory" || it.kind === "field" ? [] : [...mouthTracks(donor, slot), ...rendererTracks(donor, slot)])]);
   const a = donor.mixer.clipAction(clip);
   a.setLoop(THREE.LoopRepeat, Infinity);
   a.play();
@@ -5091,7 +5197,7 @@ async function loadCafe(id, picks = new Map()) {
 
     clearCafe();
     host.clips.push(new THREE.AnimationClip(clipName, it.duration,
-      [...toTracks(spliceTracks(mainAnims, mainSlot.segments, fitsUnder(host.root))), ...(it.kind === "victory" || it.kind === "field" ? [] : mouthTracks(host, mainSlot))]));
+      [...toTracks(spliceTracks(mainAnims, mainSlot.segments, fitsUnder(host.root))), ...(it.kind === "victory" || it.kind === "field" ? [] : [...mouthTracks(host, mainSlot), ...rendererTracks(host, mainSlot)])]));
     placeMain(mainSlot.anchor?.position, mainSlot.anchor?.yaw);
     let furnRun = null;
     if (furn) {
@@ -5335,7 +5441,7 @@ async function buildPreviewInteraction(it) {
       others.push(await buildOther(it, clipName, slot, await motions(slot)));
     }
     const clip = new THREE.AnimationClip(clipName, it.duration,
-      [...toTracks(spliceTracks(mainAnims, mainSlot.segments, fitsUnder(host.root))), ...(it.kind === "victory" || it.kind === "field" ? [] : mouthTracks(host, mainSlot))]);
+      [...toTracks(spliceTracks(mainAnims, mainSlot.segments, fitsUnder(host.root))), ...(it.kind === "victory" || it.kind === "field" ? [] : [...mouthTracks(host, mainSlot), ...rendererTracks(host, mainSlot)])]);
     let furnRun = null;
     if (furn) {
       const acc = new Map(), fits = fitsUnder(furn.root);
@@ -5919,7 +6025,7 @@ async function refreshVoiceCachedSet() {
 function loadVoicesManifest() {
   if (voicesManifest) return Promise.resolve(voicesManifest);
   if (!voicesManifestPromise) {
-    voicesManifestPromise = fetch("./voices.json?v=my1gz5ma")
+    voicesManifestPromise = fetch("./voices.json?v=mxmy1p8jsm")
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`voices.json ${r.status}`))))
       .then((j) => (voicesManifest = j?.models ?? j ?? {}))
       .catch((e) => { voicesManifestError = true; console.warn("语音清单加载失败：", e); return (voicesManifest = {}); });
@@ -5928,7 +6034,7 @@ function loadVoicesManifest() {
 }
 function loadVoiceData(id) {
   if (voiceDataCache.has(id)) return Promise.resolve(voiceDataCache.get(id));
-  const url = `./voices/${id}.json?v=my1gz5ma`;
+  const url = `./voices/${id}.json?v=mxmy1p8jsm`;
   const cacheKey = new URL(`./voices/${id}.json`, location.href).href;
   return (async () => {
     let data = null;
