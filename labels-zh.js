@@ -201,6 +201,22 @@ const ENV_WORDS = {
   timeattack: "限时", utaha: "歌原", "a": "A", "b": "B", "c": "C", "d": "D", "e": "E",
   yustuinaswim: "尤斯缇娜（泳装）", summoned: "召唤物", "kaitenfx01": "回转特效 01",
   kaitenfx_mk0: "回转特效 Mk0", "kaitenfx_mk0_street": "回转特效 Mk0·街头",
+  // 第二批（v4 环境模型）：
+  icepprop: "冰道具", bluecore: "蓝核心", redcore: "红核心", blackcore: "黑核心", graycore: "灰核心",
+  ekibendrone: "便当无人机", hallucination: "幻觉", missile: "导弹", guideddevice: "制导装置",
+  mk0: "Mk0", slumpia: "斯兰皮亚", protect: "护盾保护", selfdest: "自爆",
+  lore: "怪谈", kunekune: "扭扭怪", nonepotal: "无入口", potal: "入口",
+  middlesize: "中号", smallsize: "小号", thecolors: "色彩",
+  ambrosius: "安布罗修斯", communio: "圣餐", staff: "法杖",
+  back: "后", front: "前", middle: "中", aev: "装甲车", wakamo: "若藻", avantgardekun: "前卫君",
+  balltank: "球形坦克", shield: "盾", helmetboss: "头盔团首领", kurokame: "黑龟",
+  enemytss: "敌方战车", ghosttales: "怪谈", katashiro: "形代", grenade: "手榴弹",
+  guardturret: "守卫炮塔", grenede: "手榴弹", harbor: "港口", controlpanel: "控制面板",
+  enemy: "敌方", uh1: "UH-1", rg: "游骑兵", clour: "色彩", techsoldier: "技术兵",
+  twinsturret: "双联炮塔", whiterabbit: "白兔", yukata: "浴衣", streetghostes: "街头幽灵",
+  yukatahanya: "浴衣·般若", battle: "战斗", public: "公开", deds: "戴德斯", amas: "阿玛斯",
+  peroro: "佩洛洛", "1phase": "一阶段", "2phase": "二阶段",
+  droidthin: "瘦身无人机", pmc: "PMC",
 };
 
 export function zhEnvName(e) {
@@ -212,6 +228,14 @@ export function zhEnvName(e) {
     if (ENV_WORDS[p]) { out.push(ENV_WORDS[p]); continue; }
     const m = p.match(/^([a-z]+?)(\d{1,2})$/);
     if (m && ENV_WORDS[m[1]]) { out.push(ENV_WORDS[m[1]] + m[2]); continue; }
+    const en = p.match(/^en(\d+)$/i);
+    if (en) { out.push("敌方" + en[1]); continue; }
+    const ph = p.match(/^(\d)phase$/i);
+    if (ph) { out.push(["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"][+ph[1]] + "阶段"); continue; }
+    const ch = p.match(/^ch(\d+)$/i);
+    if (ch) { out.push("角色" + ch[1]); continue; }
+    const sm = p.match(/^sm(\d+)$/i);
+    if (sm) { out.push("特殊" + sm[1]); continue; }
     return raw;
   }
   return out.join("·");

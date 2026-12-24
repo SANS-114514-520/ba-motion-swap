@@ -2,7 +2,7 @@ import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "./vendor/addons/environments/RoomEnvironment.js";
-import { zhClip, zhInteractionName, zhVictoryVariant, zhEnvName } from "./labels-zh.js?v=mxmy1p8jsm";
+import { zhClip, zhInteractionName, zhVictoryVariant, zhEnvName } from "./labels-zh.js?v=mxmy1r85ep";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -190,14 +190,14 @@ const mirrorList = (path) => {
     `https://ghproxy.net/${raw}`,
   ];
 };
-const namesZh = await fetch("./names-zh.json?v=mxmy1p8jsm").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
-const furnitureZh = await fetch("./furniture-zh.json?v=mxmy1p8jsm").then((r) => r.json()).catch(() => ({}));
+const namesZh = await fetch("./names-zh.json?v=mxmy1r85ep").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
+const furnitureZh = await fetch("./furniture-zh.json?v=mxmy1r85ep").then((r) => r.json()).catch(() => ({}));
 // 学院表：{ base 名: millennium|trinity|... }，由 tools/build-schools-zh.mjs 用古书馆 kivo.wiki 的学生数据生成
-const schoolsZh = await fetch("./schools-zh.json?v=mxmy1p8jsm").then((r) => r.json()).catch(() => ({}));
+const schoolsZh = await fetch("./schools-zh.json?v=mxmy1r85ep").then((r) => r.json()).catch(() => ({}));
 // 站点自托管清单：本部署的 models/ 目录里实际带了哪些文件（由 tools/sync-v3.mjs 生成）。
 // 只有出现在这个清单里的模型才会先尝试同源下载，避免每个模型都吃一次 404。
 // 历史上这个文件是纯数组，新脚本写成 { base, files }，两种都认。
-const hostedList = await fetch("./models-hosted.json?v=mxmy1p8jsm")
+const hostedList = await fetch("./models-hosted.json?v=mxmy1r85ep")
   .then((r) => (r.ok ? r.json() : []))
   .catch(() => []);
 const hostedModels = new Set(Array.isArray(hostedList) ? hostedList : (hostedList?.files ?? []));
@@ -6025,7 +6025,7 @@ async function refreshVoiceCachedSet() {
 function loadVoicesManifest() {
   if (voicesManifest) return Promise.resolve(voicesManifest);
   if (!voicesManifestPromise) {
-    voicesManifestPromise = fetch("./voices.json?v=mxmy1p8jsm")
+    voicesManifestPromise = fetch("./voices.json?v=mxmy1r85ep")
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`voices.json ${r.status}`))))
       .then((j) => (voicesManifest = j?.models ?? j ?? {}))
       .catch((e) => { voicesManifestError = true; console.warn("语音清单加载失败：", e); return (voicesManifest = {}); });
@@ -6034,7 +6034,7 @@ function loadVoicesManifest() {
 }
 function loadVoiceData(id) {
   if (voiceDataCache.has(id)) return Promise.resolve(voiceDataCache.get(id));
-  const url = `./voices/${id}.json?v=mxmy1p8jsm`;
+  const url = `./voices/${id}.json?v=mxmy1r85ep`;
   const cacheKey = new URL(`./voices/${id}.json`, location.href).href;
   return (async () => {
     let data = null;
@@ -6058,7 +6058,7 @@ function loadVoiceData(id) {
 }
 
 function voiceEntries(data, lang) {
-  if (lang === "cn") return (data.cn || []).map((e) => ({ cat: e[0], title: "", text: e[1] || "", orig: "", rel: e[2] }));
+  if (lang === "cn") return (data.cn || []).map((e) => ({ cat: e[0], title: e[3] || "", text: e[1] || "", orig: "", rel: e[2] }));
   return (data.jp || []).map((e) => ({ cat: e[0], title: e[1] || "", text: e[2] || e[3] || "", orig: e[3] || "", rel: e[4] }));
 }
 function voiceCatsFor(data) {
@@ -6239,21 +6239,17 @@ function renderVoiceDialog() {
     play.addEventListener("click", () => { toggleVoicePlay(li, play, url); });
     const box = document.createElement("div");
     box.className = "voice-text";
-    if (e.title) {
-      const s = document.createElement("span");
-      s.className = "voice-title";
-      s.textContent = e.title;
-      box.append(s);
-    }
+    // 三行结构固定（标题/译文/原文），行的对齐与高度才能整齐一致
+    const s = document.createElement("span");
+    s.className = "voice-title";
+    s.textContent = e.title || "";
     const p = document.createElement("p");
-    p.textContent = e.text;
-    box.append(p);
-    if (e.orig && e.orig !== e.text) {
-      const o = document.createElement("span");
-      o.className = "voice-orig";
-      o.textContent = e.orig;
-      box.append(o);
-    }
+    p.textContent = e.text || "";
+    const o = document.createElement("span");
+    o.className = "voice-orig";
+    o.textContent = e.orig && e.orig !== e.text ? e.orig : "";
+    box.append(s, p, o);
+    box.title = [e.title, e.text, e.orig].filter(Boolean).join("\n");
     li.append(play, box);
     list.append(li);
   }
