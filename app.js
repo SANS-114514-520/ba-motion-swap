@@ -2,7 +2,7 @@ import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "./vendor/addons/environments/RoomEnvironment.js";
-import { zhClip, zhInteractionName, zhVictoryVariant } from "./labels-zh.js?v=my09pjpb";
+import { zhClip, zhInteractionName, zhVictoryVariant } from "./labels-zh.js?v=my1gz5ma";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -190,14 +190,14 @@ const mirrorList = (path) => {
     `https://ghproxy.net/${raw}`,
   ];
 };
-const namesZh = await fetch("./names-zh.json?v=my09pjpb").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
-const furnitureZh = await fetch("./furniture-zh.json?v=my09pjpb").then((r) => r.json()).catch(() => ({}));
+const namesZh = await fetch("./names-zh.json?v=my1gz5ma").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
+const furnitureZh = await fetch("./furniture-zh.json?v=my1gz5ma").then((r) => r.json()).catch(() => ({}));
 // 学院表：{ base 名: millennium|trinity|... }，由 tools/build-schools-zh.mjs 用古书馆 kivo.wiki 的学生数据生成
-const schoolsZh = await fetch("./schools-zh.json?v=my09pjpb").then((r) => r.json()).catch(() => ({}));
+const schoolsZh = await fetch("./schools-zh.json?v=my1gz5ma").then((r) => r.json()).catch(() => ({}));
 // 站点自托管清单：本部署的 models/ 目录里实际带了哪些文件（由 tools/sync-v3.mjs 生成）。
 // 只有出现在这个清单里的模型才会先尝试同源下载，避免每个模型都吃一次 404。
 // 历史上这个文件是纯数组，新脚本写成 { base, files }，两种都认。
-const hostedList = await fetch("./models-hosted.json?v=my09pjpb")
+const hostedList = await fetch("./models-hosted.json?v=my1gz5ma")
   .then((r) => (r.ok ? r.json() : []))
   .catch(() => []);
 const hostedModels = new Set(Array.isArray(hostedList) ? hostedList : (hostedList?.files ?? []));
@@ -1155,18 +1155,47 @@ function makePuppet(gltf, entry) {
   root.updateMatrixWorld(true);
   const bones = new Map(); // name -> bone
   const rest = new Map();  // bone -> rest transforms (local + world), captured before any animation
+  const captureRest = () => {
+    root.updateMatrixWorld(true);
+    for (const o of bones.values()) {
+      rest.set(o, {
+        p: o.position.clone(), q: o.quaternion.clone(), s: o.scale.clone(),
+        wp: o.getWorldPosition(new THREE.Vector3()), wq: o.getWorldQuaternion(new THREE.Quaternion()),
+        w: o.matrixWorld.clone(), pw: o.parent ? o.parent.matrixWorld.clone() : new THREE.Matrix4(),
+      });
+    }
+  };
   root.traverse((o) => {
     if (!o.isBone || bones.has(o.name)) return;
     bones.set(o.name, o);
-    rest.set(o, {
-      p: o.position.clone(), q: o.quaternion.clone(), s: o.scale.clone(),
-      wp: o.getWorldPosition(new THREE.Vector3()), wq: o.getWorldQuaternion(new THREE.Quaternion()),
-      w: o.matrixWorld.clone(), pw: o.parent ? o.parent.matrixWorld.clone() : new THREE.Matrix4(),
-    });
   });
+  captureRest();
   const head = bones.get("Bip001_Head");
   const feet = ["Bip001_L_Foot", "Bip001_R_Foot"].map((n) => bones.get(n)).filter(Boolean);
-  const floor = feet.length ? Math.min(...feet.map((f) => rest.get(f).wp.y)) : 0;
+  const floorOf = () => (feet.length ? Math.min(...feet.map((f) => rest.get(f).wp.y)) : 0);
+  // Some models are exported lying down (Reisa (Magical)): their bind pose is not a standing pose, so height and
+  // swap ratios come out wrong. Take a standing frame from an idle clip as the rest pose for those.
+  if (head && feet.length) {
+    const mid = new THREE.Vector3();
+    for (const f of feet) mid.add(rest.get(f).wp);
+    mid.divideScalar(feet.length);
+    const vertical = rest.get(head).wp.y - floorOf();
+    const length = rest.get(head).wp.distanceTo(mid);
+    if (vertical < 0.55 * length) {
+      const idle = ["Normal_Idle", "Cafe_Idle", "Formation_Idle"].map((n) => gltf.animations.find((a) => a.name === n)).find(Boolean)
+        ?? gltf.animations.find((a) => /idle/i.test(a.name));
+      if (idle) {
+        const probe = new THREE.AnimationMixer(root);
+        const act = probe.clipAction(idle);
+        act.play();
+        probe.update(0.0001);
+        captureRest();
+        act.stop();
+        probe.uncacheRoot(root);
+      }
+    }
+  }
+  const floor = floorOf();
   const height = head ? Math.max(0.01, rest.get(head).wp.y - floor) : 1;
 
   const p = { entry, root, bones, rest, height, floor, mixer: new THREE.AnimationMixer(root), clips: gltf.animations,
@@ -5077,6 +5106,7 @@ async function loadCafe(id, picks = new Map()) {
     }
     others.forEach(attachOther);
     cafe = { it, host, clipName, furn: furnRun, others };
+
     applyFurniture();
     applyLook();
     fillAnimOptions();
@@ -5889,7 +5919,7 @@ async function refreshVoiceCachedSet() {
 function loadVoicesManifest() {
   if (voicesManifest) return Promise.resolve(voicesManifest);
   if (!voicesManifestPromise) {
-    voicesManifestPromise = fetch("./voices.json?v=my09pjpb")
+    voicesManifestPromise = fetch("./voices.json?v=my1gz5ma")
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`voices.json ${r.status}`))))
       .then((j) => (voicesManifest = j?.models ?? j ?? {}))
       .catch((e) => { voicesManifestError = true; console.warn("语音清单加载失败：", e); return (voicesManifest = {}); });
@@ -5898,7 +5928,7 @@ function loadVoicesManifest() {
 }
 function loadVoiceData(id) {
   if (voiceDataCache.has(id)) return Promise.resolve(voiceDataCache.get(id));
-  const url = `./voices/${id}.json?v=my09pjpb`;
+  const url = `./voices/${id}.json?v=my1gz5ma`;
   const cacheKey = new URL(`./voices/${id}.json`, location.href).href;
   return (async () => {
     let data = null;
