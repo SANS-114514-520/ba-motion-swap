@@ -2,7 +2,7 @@ import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "./vendor/addons/environments/RoomEnvironment.js";
-import { zhClip, zhInteractionName, zhVictoryVariant, zhEnvName } from "./labels-zh.js?v=mxmy35dqb7";
+import { zhClip, zhInteractionName, zhVictoryVariant, zhEnvName } from "./labels-zh.js?v=mxmy391hcm";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -190,14 +190,14 @@ const mirrorList = (path) => {
     `https://ghproxy.net/${raw}`,
   ];
 };
-const namesZh = await fetch("./names-zh.json?v=mxmy35dqb7").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
-const furnitureZh = await fetch("./furniture-zh.json?v=mxmy35dqb7").then((r) => r.json()).catch(() => ({}));
+const namesZh = await fetch("./names-zh.json?v=mxmy391hcm").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
+const furnitureZh = await fetch("./furniture-zh.json?v=mxmy391hcm").then((r) => r.json()).catch(() => ({}));
 // 学院表：{ base 名: millennium|trinity|... }，由 tools/build-schools-zh.mjs 用古书馆 kivo.wiki 的学生数据生成
-const schoolsZh = await fetch("./schools-zh.json?v=mxmy35dqb7").then((r) => r.json()).catch(() => ({}));
+const schoolsZh = await fetch("./schools-zh.json?v=mxmy391hcm").then((r) => r.json()).catch(() => ({}));
 // 站点自托管清单：本部署的 models/ 目录里实际带了哪些文件（由 tools/sync-v3.mjs 生成）。
 // 只有出现在这个清单里的模型才会先尝试同源下载，避免每个模型都吃一次 404。
 // 历史上这个文件是纯数组，新脚本写成 { base, files }，两种都认。
-const hostedList = await fetch("./models-hosted.json?v=mxmy35dqb7")
+const hostedList = await fetch("./models-hosted.json?v=mxmy391hcm")
   .then((r) => (r.ok ? r.json() : []))
   .catch(() => []);
 const hostedModels = new Set(Array.isArray(hostedList) ? hostedList : (hostedList?.files ?? []));
@@ -1942,9 +1942,9 @@ function propsFor(d, model, swap, mode, clip) {
   }
   // 动作互换时隐藏动作来源的武器：模型自带的枪要么留在手上、要么被隐藏/换成别人的，避免同时出现两把枪
   if (swap) for (const o of d.props) if (looksLikeWeapon(o)) o.visible = false;
-  // 自带枪已经挂在模型右手时，动作来源的「技能道具」（不少是枪/炮，比如肥田育美的 Skill_Prop_02）
-  // 也不能跟着露出来，否则又是两把枪
-  if (swap && ownWeaponClones.length) for (const o of d.props) if (/skill.?prop/i.test(o.name || "")) o.visible = false;
+  // 动作互换时隐藏动作来源的武器/技能道具：模型自带的枪要么留在手上、要么被隐藏/换成别人的，
+  // 只要不是「模型自带」这一种情况（隐藏枪械 / 借别的学生的枪）就别让动作来源的枪形道具露出来
+  if (swap && (ownWeaponClones.length || gunBorrow)) for (const o of d.props) if (/skill.?prop/i.test(o.name || "")) o.visible = false;
   // the other student's motion can't hold the model's props, so prop-made accessories go with them;
   // the motion student's own prop-made accessories (Serina (Christmas)'s gift bag) come with its props
   for (const o of model.accessories) o.visible = mode === "all" && !o.userData.switchHidden && !(swap && o.userData.fromProp) && !unused.has(o);
@@ -6041,7 +6041,7 @@ async function refreshVoiceCachedSet() {
 function loadVoicesManifest() {
   if (voicesManifest) return Promise.resolve(voicesManifest);
   if (!voicesManifestPromise) {
-    voicesManifestPromise = fetch("./voices.json?v=mxmy35dqb7")
+    voicesManifestPromise = fetch("./voices.json?v=mxmy391hcm")
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`voices.json ${r.status}`))))
       .then((j) => (voicesManifest = j?.models ?? j ?? {}))
       .catch((e) => { voicesManifestError = true; console.warn("语音清单加载失败：", e); return (voicesManifest = {}); });
@@ -6050,7 +6050,7 @@ function loadVoicesManifest() {
 }
 function loadVoiceData(id) {
   if (voiceDataCache.has(id)) return Promise.resolve(voiceDataCache.get(id));
-  const url = `./voices/${id}.json?v=mxmy35dqb7`;
+  const url = `./voices/${id}.json?v=mxmy391hcm`;
   const cacheKey = new URL(`./voices/${id}.json`, location.href).href;
   return (async () => {
     let data = null;
