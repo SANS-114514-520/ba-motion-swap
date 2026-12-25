@@ -2,7 +2,7 @@ import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "./vendor/addons/environments/RoomEnvironment.js";
-import { zhClip, zhInteractionName, zhVictoryVariant, zhEnvName } from "./labels-zh.js?v=mxmy1r85ep";
+import { zhClip, zhInteractionName, zhVictoryVariant, zhEnvName } from "./labels-zh.js?v=mxmy35dqb7";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -190,14 +190,14 @@ const mirrorList = (path) => {
     `https://ghproxy.net/${raw}`,
   ];
 };
-const namesZh = await fetch("./names-zh.json?v=mxmy1r85ep").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
-const furnitureZh = await fetch("./furniture-zh.json?v=mxmy1r85ep").then((r) => r.json()).catch(() => ({}));
+const namesZh = await fetch("./names-zh.json?v=mxmy35dqb7").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
+const furnitureZh = await fetch("./furniture-zh.json?v=mxmy35dqb7").then((r) => r.json()).catch(() => ({}));
 // 学院表：{ base 名: millennium|trinity|... }，由 tools/build-schools-zh.mjs 用古书馆 kivo.wiki 的学生数据生成
-const schoolsZh = await fetch("./schools-zh.json?v=mxmy1r85ep").then((r) => r.json()).catch(() => ({}));
+const schoolsZh = await fetch("./schools-zh.json?v=mxmy35dqb7").then((r) => r.json()).catch(() => ({}));
 // 站点自托管清单：本部署的 models/ 目录里实际带了哪些文件（由 tools/sync-v3.mjs 生成）。
 // 只有出现在这个清单里的模型才会先尝试同源下载，避免每个模型都吃一次 404。
 // 历史上这个文件是纯数组，新脚本写成 { base, files }，两种都认。
-const hostedList = await fetch("./models-hosted.json?v=mxmy1r85ep")
+const hostedList = await fetch("./models-hosted.json?v=mxmy35dqb7")
   .then((r) => (r.ok ? r.json() : []))
   .catch(() => []);
 const hostedModels = new Set(Array.isArray(hostedList) ? hostedList : (hostedList?.files ?? []));
@@ -1942,6 +1942,9 @@ function propsFor(d, model, swap, mode, clip) {
   }
   // 动作互换时隐藏动作来源的武器：模型自带的枪要么留在手上、要么被隐藏/换成别人的，避免同时出现两把枪
   if (swap) for (const o of d.props) if (looksLikeWeapon(o)) o.visible = false;
+  // 自带枪已经挂在模型右手时，动作来源的「技能道具」（不少是枪/炮，比如肥田育美的 Skill_Prop_02）
+  // 也不能跟着露出来，否则又是两把枪
+  if (swap && ownWeaponClones.length) for (const o of d.props) if (/skill.?prop/i.test(o.name || "")) o.visible = false;
   // the other student's motion can't hold the model's props, so prop-made accessories go with them;
   // the motion student's own prop-made accessories (Serina (Christmas)'s gift bag) come with its props
   for (const o of model.accessories) o.visible = mode === "all" && !o.userData.switchHidden && !(swap && o.userData.fromProp) && !unused.has(o);
@@ -3515,6 +3518,8 @@ function framePosedModel(moveCamera, steady) {
   const box = new THREE.Box3();
   const v = new THREE.Vector3();
   const frameRoots = [model.root, ...cafeLook().puppets.map((p) => p.root).filter((r) => r.visible)];
+  // 背景 3D 场景 / 游戏家具也参与取景：只按学生取景时，沙发这类大件会把镜头挤到脸前、只露出局部
+  if (env?.content) frameRoots.push(env.content);
   // 互动场景里的家具 / 其他学生刚加载时骨骼的 matrixWorld 还没刷新，直接按蒙皮顶点采样会把包围盒
   // 算飞（相机被拉到极远、人物缩成小点、整体错位）——先把每棵树的矩阵刷新一遍再量
   for (const fr of frameRoots) fr.updateMatrixWorld(true);
@@ -4465,6 +4470,15 @@ function placeFurnitureDefault() {
     if (!box.isEmpty() && gx > box.min.x && gx < box.max.x && gz > box.min.z && gz < box.max.z) env.place.z = gz - 0.3 - box.max.z;
   }
   applyEnvPlace();
+  // 背景家具默认摆到学生身后：学生站位和家具重叠时，把家具整体往后退，别把学生埋在沙发里
+  {
+    const box = new THREE.Box3().setFromObject(env.content), gx = ground.position.x, gz = ground.position.z;
+    const clear = Math.max(0.45, (model?.height || 1.2) * 0.5);
+    if (!box.isEmpty() && box.min.x < gx + clear && box.max.x > gx - clear && box.min.z < gz + clear && box.max.z > gz - clear) {
+      env.place.z += gz - clear - box.max.z;
+      applyEnvPlace();
+    }
+  }
   saveEnvPlace();
 }
 function disposeEnvContent(root) {
@@ -4514,6 +4528,7 @@ async function pickEnv(key, save = true) {
     applyShadows();
     syncEnvUi();
     updateHash();
+    if (model) frameModel(); // 去掉场景后把镜头拉回学生
     return;
   }
   const furn = key.startsWith("furn:") ? furnitureEnvs.find((f) => f.id === key.slice(5)) : null;
@@ -4559,6 +4574,7 @@ async function pickEnv(key, save = true) {
   applyLook();
   syncEnvUi();
   updateHash();
+  if (model) frameModel(); // 新场景/家具放入后重新取景：让镜头同时收下学生和整个场景
 }
 async function addEnvFiles(files) {
   const free = BG_MAX_ITEMS - bgItems.length;
@@ -6025,7 +6041,7 @@ async function refreshVoiceCachedSet() {
 function loadVoicesManifest() {
   if (voicesManifest) return Promise.resolve(voicesManifest);
   if (!voicesManifestPromise) {
-    voicesManifestPromise = fetch("./voices.json?v=mxmy1r85ep")
+    voicesManifestPromise = fetch("./voices.json?v=mxmy35dqb7")
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`voices.json ${r.status}`))))
       .then((j) => (voicesManifest = j?.models ?? j ?? {}))
       .catch((e) => { voicesManifestError = true; console.warn("语音清单加载失败：", e); return (voicesManifest = {}); });
@@ -6034,7 +6050,7 @@ function loadVoicesManifest() {
 }
 function loadVoiceData(id) {
   if (voiceDataCache.has(id)) return Promise.resolve(voiceDataCache.get(id));
-  const url = `./voices/${id}.json?v=mxmy1r85ep`;
+  const url = `./voices/${id}.json?v=mxmy35dqb7`;
   const cacheKey = new URL(`./voices/${id}.json`, location.href).href;
   return (async () => {
     let data = null;
