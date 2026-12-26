@@ -2,7 +2,7 @@ import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "./vendor/addons/environments/RoomEnvironment.js";
-import { zhClip, zhInteractionName, zhVictoryVariant, zhEnvName } from "./labels-zh.js?v=mxmy391hcm";
+import { zhClip, zhInteractionName, zhVictoryVariant, zhEnvName } from "./labels-zh.js?v=mxmy4hd2at";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -190,14 +190,14 @@ const mirrorList = (path) => {
     `https://ghproxy.net/${raw}`,
   ];
 };
-const namesZh = await fetch("./names-zh.json?v=mxmy391hcm").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
-const furnitureZh = await fetch("./furniture-zh.json?v=mxmy391hcm").then((r) => r.json()).catch(() => ({}));
+const namesZh = await fetch("./names-zh.json?v=mxmy4hd2at").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
+const furnitureZh = await fetch("./furniture-zh.json?v=mxmy4hd2at").then((r) => r.json()).catch(() => ({}));
 // 学院表：{ base 名: millennium|trinity|... }，由 tools/build-schools-zh.mjs 用古书馆 kivo.wiki 的学生数据生成
-const schoolsZh = await fetch("./schools-zh.json?v=mxmy391hcm").then((r) => r.json()).catch(() => ({}));
+const schoolsZh = await fetch("./schools-zh.json?v=mxmy4hd2at").then((r) => r.json()).catch(() => ({}));
 // 站点自托管清单：本部署的 models/ 目录里实际带了哪些文件（由 tools/sync-v3.mjs 生成）。
 // 只有出现在这个清单里的模型才会先尝试同源下载，避免每个模型都吃一次 404。
 // 历史上这个文件是纯数组，新脚本写成 { base, files }，两种都认。
-const hostedList = await fetch("./models-hosted.json?v=mxmy391hcm")
+const hostedList = await fetch("./models-hosted.json?v=mxmy4hd2at")
   .then((r) => (r.ok ? r.json() : []))
   .catch(() => []);
 const hostedModels = new Set(Array.isArray(hostedList) ? hostedList : (hostedList?.files ?? []));
@@ -441,6 +441,8 @@ function renderList() {
   const filtered = FILTER_BOXES.some((id) => filters[id]) || filters.type !== "all" || filters.schools.length > 0;
   const list = $("list");
   list.replaceChildren();
+  const frag = document.createDocumentFragment(); // 一次性插入，避免逐条 append 触发多次重排
+  let shown = 0;
   const part = cafe?.others[partIndex()];
   const selected = part ? part.entry : pickMode === "model" ? current : pickMode === "voice" ? voiceTarget : (motionSrc ?? current);
   if (((pickMode === "motion" && current) || part) && !q) {
@@ -451,7 +453,7 @@ function renderList() {
     own.setAttribute("aria-selected", String(part ? part.entry === part.orig : !motionSrc));
     own.textContent = part ? t("list.useOriginal", { name: title(part.orig) }) : t("list.useOwnMotions", { name: title(current) });
     li.append(own);
-    list.append(li);
+    frag.append(li);
   }
   let group = null, lastBase = null;
   for (const m of models) {
@@ -470,7 +472,7 @@ function renderList() {
       tag.textContent = SCHOOL_ZH[schoolOf(m)] ?? "";
       h.append(tag);
       group.append(h);
-      list.append(group);
+      frag.append(group);
     }
     const b = document.createElement("button");
     b.className = "item" + (m === current ? " is-model" : "");
@@ -516,10 +518,11 @@ function renderList() {
     meta.textContent = cached.has(m.name) ? t("list.saved") : fmtMB(m.size);
     b.append(meta);
     group.append(b);
+    shown++;
   }
-  const shownCount = list.querySelectorAll("button.item").length;
-  $("match-count").textContent = filtered || q ? t("list.shownCount", { n: shownCount }) : t("list.studentsCount", { n: shownCount });
-  if (!shownCount) {
+  list.append(frag);
+  $("match-count").textContent = filtered || q ? t("list.shownCount", { n: shown }) : t("list.studentsCount", { n: shown });
+  if (!shown) {
     const li = document.createElement("li");
     li.className = "muted";
     li.style.padding = "8px";
@@ -544,7 +547,12 @@ $("list").addEventListener("click", (e) => {
   else if (pickMode === "model") load(m, motionSrc);
   else load(current ?? m, m === current ? null : m);
 });
-$("search").addEventListener("input", renderList);
+// 搜索防抖：逐字输入时每 90ms 才过滤/重绘一次（420+ 条目的列表，手机上尤其明显）
+let searchTimer = 0;
+$("search").addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(renderList, 90);
+});
 for (const id of [...FILTER_BOXES, "f-type-all", "f-type-student", "f-type-npc"]) $(id).addEventListener("change", () => { syncFilterUi(); renderList(); });
 $("f-schools").addEventListener("change", () => { syncFilterUi(); renderList(); });
 // picking a size turns the shared filter on
@@ -1050,8 +1058,11 @@ async function download(m, onProgress, signal) {
       if (signal?.aborted) throw e;
     }
     let lastErr = null;
+    // 分段下载卡死后看门狗会置位 downloadStalled；这里进入单流兜底前必须复位，否则 attempt 会立刻抛
+    // AbortError，整个加载静默中断（进度条卡住、不报错）
+    downloadStalled = false;
     for (let i = 0; !blob && i < targets.length; i++) {
-      if (signal?.aborted || downloadStalled) throw new DOMException("已取消", "AbortError");
+      if (signal?.aborted) throw new DOMException("已取消", "AbortError");
       try {
         blob = await attempt(targets[i], i === targets.length - 1);
         break;
@@ -1227,6 +1238,11 @@ function makePuppet(gltf, entry) {
     }
   }
 
+
+  // rest local scales of every node (bones and plain nodes some rigs hang parts off, e.g. Tank_Move):
+  // applySwap compares world-space scale changes against them
+  for (const [b, r] of rest) b.userData.restScale = r.s;
+  root.traverse((o) => { if (!o.userData.restScale) o.userData.restScale = o.scale.clone(); });
 
   const p = { entry, root, bones, rest, height, floor, mixer: new THREE.AnimationMixer(root), clips: gltf.animations,
               toonables: [], outlines: [], props: [], mouths: new Map(), haloMeshes: [], haloRoots: [], optional: [],
@@ -2403,6 +2419,23 @@ function applySwap(model, swap, clip) {
   }
   donor.root.updateMatrixWorld(true);
   model.root.updateMatrixWorld(true);
+  // accumulated local-scale change (current ÷ rest) up a node's ancestor chain, cached for this frame.
+  // Some rigs hide a vehicle by scaling an ancestor to ~0.0001 and scaling the character root up by
+  // 100–10000 to compensate; copying the raw local scale onto another student would blow the model up,
+  // so scales are compared in world space (the product up the chain).
+  const AX = ["x", "y", "z"];
+  const dScale = new Map(), mScale = new Map();
+  const chainRatio = (cache, bone) => {
+    if (!bone) return [1, 1, 1];
+    const hit = cache.get(bone);
+    if (hit) return hit;
+    const p = chainRatio(cache, bone.parent);
+    const rs = bone.userData.restScale;
+    const r = [p[0], p[1], p[2]];
+    if (rs) for (let k = 0; k < 3; k++) if (Math.abs(rs[AX[k]]) > 1e-6) r[k] = p[k] * (bone.scale[AX[k]] / rs[AX[k]]);
+    cache.set(bone, r);
+    return r;
+  };
   const wq = new Map();
   for (const m of order) {
     const t = m.t;
@@ -2416,22 +2449,38 @@ function applySwap(model, swap, clip) {
     // translation: hips follow the donor's movement scaled to the model's height; other body and eye
     // bones take the donor's offset from rest, mapped into the model's space; the rest keep their rest offset
     if (m.mode === "hips") {
-      // hips follow the donor's movement from rest, measured from where each one's feet rest: a donor whose rest
-      // pose isn't on the ground (Hifumi (Swimsuit) rests up in her tank's turret) would otherwise push the model
-      // into the floor when she steps down, and leave it on the ground while she rides the tank
-      m.src.getWorldPosition(_v).sub(donor.root.position).applyQuaternion(_q2.copy(donor.root.quaternion).invert())
-        .sub(m.sr.wp).setY(_v.y + (donor.floor ?? 0)).multiplyScalar(ratio).add(m.tr.wp).setY(_v.y - (model.floor ?? 0))
-        .applyQuaternion(model.root.quaternion).add(model.root.position);
+      // Hips are mapped from the donor's root origin, not from its rest-pose hips: some rigs rest off to one
+      // side (Sena, Cherino (Hot Spring), Iroha have their rest hips 0.25–0.74 m from the origin), which used
+      // to push the shown model sideways. Height is measured from each puppet's rest height above its own
+      // floor, so a donor whose rest pose is raised (Hifumi (Swimsuit) in her tank) or whose floor differs
+      // still lands the model on the ground.
+      const hipsWorld = m.src.getWorldPosition(_v);
+      const dLocal = donor.root.worldToLocal(hipsWorld.clone());
+      const y = (dLocal.y - (m.sr.wp.y - (donor.floor ?? 0))) * ratio + (m.tr.wp.y - (model.floor ?? 0));
+      _v.set(dLocal.x * ratio, y, dLocal.z * ratio).applyQuaternion(model.root.quaternion).add(model.root.position);
+      t.parent.updateWorldMatrix(true, false);
       t.position.copy(t.parent.worldToLocal(_v));
     } else if (m.basis) {
       t.position.copy(_v.copy(m.src.position).sub(m.sr.p).applyMatrix3(m.basis)).add(m.tr.p);
     } else {
       t.position.copy(m.tr.p);
     }
-    // scale: relative to rest (the game hides/shows parts by scaling bones)
-    for (const k of ["x", "y", "z"]) {
-      t.scale[k] = m.tr.s[k] * (Math.abs(m.sr.s[k]) > 1e-6 ? m.src.scale[k] / m.sr.s[k] : 1);
+    // scale: relative to rest, in world space (the game hides/shows parts by scaling bones); a part the donor
+    // keeps hidden by a tiny rest scale stays hidden, one it shows at normal size shows at normal size
+    const dParent = chainRatio(dScale, m.src.parent);
+    const mParent = chainRatio(mScale, t.parent);
+    for (let k = 0; k < 3; k++) {
+      const ax = AX[k];
+      const rest = m.sr.s[ax], cur = m.src.scale[ax], own = m.tr.s[ax];
+      // 隐藏用的小 rest 缩放（0.001 的弹匣/眼睛等）：两边都是同一套约定时按原比例还原（弹匣露出来），
+      // 只有一边是小缩放时按「显示=正常大小 / 隐藏=极小」处理，避免 1000 倍以上的拉伸
+      const tinyRest = Math.abs(rest) < 0.05, tinyCur = Math.abs(cur) < 0.05, tinyOwn = Math.abs(own) < 0.05;
+      const lr = !tinyRest ? cur / rest : tinyCur ? (tinyOwn ? cur / rest : 0.001) : (tinyOwn ? cur / rest : 1);
+      const want = dParent[k] * lr;
+      const base = Math.abs(mParent[k]) > 1e-6 ? want / mParent[k] : lr;
+      t.scale[ax] = THREE.MathUtils.clamp(own * base, -50, 50);
     }
+    mScale.delete(t);
   }
   applyLids(swap);
   for (const { mesh, src } of swap.mouths) {
@@ -2831,25 +2880,26 @@ const vmGun = (k) => { gunDiag = k; console.warn("[gun]", k); };
 function weaponBoneOf(root) {
   if (!root) return null;
   let bone = null;
+  // Bip001_Weapon, Weapon, Weapon_R/L, Bip001_Weapon_01 / Bip001_Weapon01 / Bip001_Weapon02 (Neru, Akemi, Ibuki…)
+  const wbRe = /^(?:bip0*1)?weapon(?:\d+)?[lr]?$/i;
   root.traverse((o) => {
     if (bone || !o.isBone) return;
-    const n = normName(o.name);
-    if (n === "bip001weapon" || n === "weapon" || n === "weaponr" || n === "weaponl") bone = o;
+    if (wbRe.test(normName(o.name))) bone = o;
   });
-  if (!bone) bone = nodeNamed(root, /^bip0*1?_?weapon$/i) ?? null;
+  if (!bone) bone = nodeNamed(root, /^bip0*1?_?weapon(?:_?\d+)?$/i) ?? null;
   if (!bone) {
     root.traverse((o) => {
-      if (!bone && o.isBone && /(?:^|_)(?:hand|weapon)(?:_?[rl])?$/i.test(o.name)) bone = o;
+      if (!bone && o.isBone && /(?:^|_)(?:hand|weapon)(?:_?[rl])?(?:_?\d+)?$/i.test(o.name)) bone = o;
     });
   }
   return bone;
 }
 
-// 武器 = 名字像枪炮/刀剑，且不是身体、光环、描边
+// 武器 = 名字像枪炮/刀剑，且不是身体、光环；有些武器部件自带 _Outline 网格（柚子的长枪、泳装纱织的水炮），也算武器
 function looksLikeWeapon(o) {
   if (!o?.isMesh || o.userData.isOutline) return false;
-  if (/halo|outline/i.test(o.name)) return false;
-  return /weapon|rifle|pistol|launcher|sniper|shotgun|smg|grenade|bazooka|cannon|sword|blade|spear|bow/i.test(o.name);
+  if (/halo/i.test(o.name)) return false;
+  return /weapon|rifle|pistol|handgun|launcher|sniper|shotgun|smg|grenade|bazooka|cannon|sword|blade|spear|pike|bow/i.test(o.name) || /(?:^|_)gun(?:_|\d|$)/i.test(o.name);
 }
 
 function ownWeaponMeshes() {
@@ -4348,8 +4398,13 @@ async function fetchAsset(path, signal) {
   let lastErr = null;
   for (const target of tries) {
     if (signal?.aborted) throw new DOMException("已取消", "AbortError");
+    // 单条线路最多等 20 秒：镜像站偶尔连上后不回数据，没有超时的话整个互动会一直卡在「正在加载…」
+    const ctl = new AbortController();
+    const onAbort = () => ctl.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const timer = setTimeout(() => ctl.abort(), 20000);
     try {
-      const res = await fetch(target, { signal });
+      const res = await fetch(target, { signal: ctl.signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const blob = await res.blob();
       if (blob.size < 12) throw new Error("内容不完整");
@@ -4363,6 +4418,9 @@ async function fetchAsset(path, signal) {
     } catch (e) {
       if (signal?.aborted) throw e;
       lastErr = e;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
     }
   }
   throw lastErr ?? new Error(`HTTP ${path}`);
@@ -4766,7 +4824,11 @@ function syncFurnGrid() {
     b.hidden = !!q && !q.split(/\s+/).every((w) => b.dataset.search.includes(w));
   }
 }
-$("env-furn-search").addEventListener("input", syncFurnGrid);
+let furnSearchTimer = 0;
+$("env-furn-search").addEventListener("input", () => {
+  clearTimeout(furnSearchTimer);
+  furnSearchTimer = setTimeout(syncFurnGrid, 90);
+});
 function syncEnvLabels() {
   if (!env) return;
   const pl = env.place;
@@ -6041,7 +6103,7 @@ async function refreshVoiceCachedSet() {
 function loadVoicesManifest() {
   if (voicesManifest) return Promise.resolve(voicesManifest);
   if (!voicesManifestPromise) {
-    voicesManifestPromise = fetch("./voices.json?v=mxmy391hcm")
+    voicesManifestPromise = fetch("./voices.json?v=mxmy4hd2at")
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`voices.json ${r.status}`))))
       .then((j) => (voicesManifest = j?.models ?? j ?? {}))
       .catch((e) => { voicesManifestError = true; console.warn("语音清单加载失败：", e); return (voicesManifest = {}); });
@@ -6050,7 +6112,7 @@ function loadVoicesManifest() {
 }
 function loadVoiceData(id) {
   if (voiceDataCache.has(id)) return Promise.resolve(voiceDataCache.get(id));
-  const url = `./voices/${id}.json?v=mxmy391hcm`;
+  const url = `./voices/${id}.json?v=mxmy4hd2at`;
   const cacheKey = new URL(`./voices/${id}.json`, location.href).href;
   return (async () => {
     let data = null;
