@@ -1,8 +1,10 @@
+import { checkAbort, fetchWhole, fetchParts, validateGlb, verifyModel, linkParams } from "./transfer.js";
+import { PUBLIC_SITE, LOOPBACK, DATA_ROOT, ICON_ROOT } from "./paths.js";
 import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "./vendor/addons/environments/RoomEnvironment.js";
-import { zhClip, zhInteractionName, zhVictoryVariant, zhEnvName } from "./labels-zh.js?v=mxmy4hd2at";
+import { zhClip, zhInteractionName, zhVictoryVariant, zhEnvName } from "./labels-zh.js?v=mxmycxipgv";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -45,8 +47,10 @@ async function cacheGet(url) {
 async function cachePut(url, blob) {
   try {
     const c = await openCache();
-    if (c) await c.put(url, new Response(blob, { headers: { "Content-Type": blob.type || "application/octet-stream" } }));
-  } catch (e) { console.warn("[cache] could not store", url, e); }
+    if (!c) return false;
+    await c.put(url, new Response(blob, { headers: { "Content-Type": blob.type || "application/octet-stream" } }));
+    return true;
+  } catch (e) { console.warn("[cache] could not store", url, e); return false; }
 }
 async function cacheDelete(url) {
   try { const c = await openCache(); if (c) await c.delete(url); } catch {}
@@ -160,7 +164,33 @@ syncKeyHints();
 onLangChange(syncKeyHints);
 
 // ---------- manifest ----------
-const manifest = await fetch("./models.json").then((r) => r.json());
+async function readJson(path, fallback) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), fallback === undefined ? 12000 : 4500);
+  try {
+    const res = await fetch(path, { signal:ctl.signal });
+    if (!res.ok) throw new Error(path + " HTTP " + res.status);
+    const data = await res.json();
+    if (path === "./models.json" && !Array.isArray(data?.models)) throw new Error("模型清单格式错误");
+    return data;
+  } catch (err) {
+    if (fallback !== undefined) return fallback;
+    const warn = $("boot-warn");
+    warn.querySelector("strong").textContent = "模型清单加载失败";
+    warn.querySelector("p").textContent = "请检查 web/models.json 是否完整，并通过 Start.cmd 或静态服务启动。";
+    warn.querySelectorAll("p")[1].textContent = err.message;
+    warn.hidden = false;
+    throw err;
+  } finally { clearTimeout(timer); }
+}
+const [manifest, namesZh, furnitureZh, schoolsZh, hostedList, furnitureNames, victoryData, fieldData] =
+  await Promise.all([
+    readJson("./models.json"),
+    readJson("./names-zh.json", {}), readJson("./furniture-zh.json", {}),
+    readJson("./schools-zh.json", {}), readJson("./models-hosted.json", []),
+    readJson("./furniture-names.json", {}), readJson("./victory-interactions.json", []),
+    readJson("./field-interactions.json", []),
+  ]);
 const models = manifest.models;
 const byName = new Map(models.map((m) => [m.name, m]));
 // pinned to the manifest's commit, so a cached copy is always the right version
@@ -190,16 +220,6 @@ const mirrorList = (path) => {
     `https://ghproxy.net/${raw}`,
   ];
 };
-const namesZh = await fetch("./names-zh.json?v=mxmy4hd2at").then((r) => r.json()).catch(() => ({ bases: {}, variants: {} }));
-const furnitureZh = await fetch("./furniture-zh.json?v=mxmy4hd2at").then((r) => r.json()).catch(() => ({}));
-// 学院表：{ base 名: millennium|trinity|... }，由 tools/build-schools-zh.mjs 用古书馆 kivo.wiki 的学生数据生成
-const schoolsZh = await fetch("./schools-zh.json?v=mxmy4hd2at").then((r) => r.json()).catch(() => ({}));
-// 站点自托管清单：本部署的 models/ 目录里实际带了哪些文件（由 tools/sync-v3.mjs 生成）。
-// 只有出现在这个清单里的模型才会先尝试同源下载，避免每个模型都吃一次 404。
-// 历史上这个文件是纯数组，新脚本写成 { base, files }，两种都认。
-const hostedList = await fetch("./models-hosted.json?v=mxmy4hd2at")
-  .then((r) => (r.ok ? r.json() : []))
-  .catch(() => []);
 const hostedModels = new Set(Array.isArray(hostedList) ? hostedList : (hostedList?.files ?? []));
 const SCHOOLS = [
   ["millennium", "千年"], ["trinity", "圣三一"], ["gehenna", "格黑娜"], ["abydos", "阿拜多斯"],
@@ -214,13 +234,31 @@ const ZH_VARIANT = namesZh.variants || {};
 const zhBase = (m) => ZH_BASE[m?.base] ?? m?.base ?? "";
 const zhVariant = (v) => (v ? ZH_VARIANT[v] ?? v : "默认");
 const title = (m) => (m?.display ? m.display : (m?.variant ? `${zhBase(m)}（${zhVariant(m.variant)}）` : zhBase(m)));
-// 国内优先走 jsDelivr 的国内镜像（GitHub Pages 在国内常常很慢）
 const SELF_CDN = "https://cdn.jsdmirror.com/gh/SANS-114514-520/ba-motion-swap@main";
-const SELF_BUNDLED = ["Arisu.glb", "Shiroko.glb", "Hoshino.glb", "Aru.glb", "Yuuka.glb", "Mika.glb", "Hina.glb", "Asuna.glb", "Azusa.glb", "Koharu.glb"];
-// 图标优先走同源（我们自己铺了 icons/），CDN 只当兜底——国内镜像站偶尔会回 421/HTML
-const iconUrl = (m) =>
-  m?.icon != null ? `./icons/${m.icon}.webp` : null;
-const iconFallbackUrl = (m) => (m?.icon != null ? `${SELF_CDN}/icons/${m.icon}.webp` : null);
+const iconUrl = m => m?.icon != null ? ICON_ROOT + encodeURIComponent(m.icon) + ".webp" : null;
+const brokenIcons = new Set();
+function setIcon(img, entry, initials = false) {
+  const url = iconUrl(entry);
+  const fallback = () => {
+    img.onerror = null;
+    img.removeAttribute("src");
+    if (!initials) return;
+    const label = document.createElement("span");
+    label.className = "thumb";
+    label.textContent = zhBase(entry).slice(0, 2);
+    img.replaceWith(label);
+  };
+  if (!url || brokenIcons.has(url)) { fallback(); return; }
+  img.loading = "lazy";
+  img.decoding = "async";
+  img.crossOrigin = "anonymous";
+  img.onerror = () => {
+    img.onerror = () => { brokenIcons.add(url); fallback(); };
+    img.src = SELF_CDN + "/icons/" + encodeURIComponent(entry.icon) + ".webp";
+  };
+  img.src = url;
+}
+addEventListener("online", () => { brokenIcons.clear(); renderList(); });
 
 // ---------- category search ----------
 // "school trinity", "school:trinity", "role healer", "weapon sr"… filter by SchaleDB categories (student-info.json,
@@ -300,20 +338,22 @@ function syncStorageText() {
   $("storage").textContent = text;
 }
 
+let cacheRefresh = 0;
 async function refreshCacheState() {
-  // 先把列表画出来：Cache Storage 在全新 profile 里首次打开可能要好几秒，
-  // 等它会让首屏一直空着（之前线上「点开是空白」就是这个）。
-  renderList();
+  const seq = ++cacheRefresh;
   let urls = new Set();
   try { urls = new Set(await cachedUrls()); } catch {}
+  if (seq !== cacheRefresh) return;
+  const before = new Set(cached);
   cached.clear();
   for (const m of models) if (urls.has(modelUrl(m))) cached.add(m.name);
   try {
     const est = await navigator.storage?.estimate?.();
     if (est?.usage != null) lastStorageUsage = est.usage;
   } catch {}
+  if (seq !== cacheRefresh) return;
   syncStorageText();
-  renderList();
+  if (before.size !== cached.size || [...cached].some(n => !before.has(n))) renderList();
 }
 
 // ---------- selection state ----------
@@ -440,7 +480,7 @@ function renderList() {
   const filters = filterState();
   const filtered = FILTER_BOXES.some((id) => filters[id]) || filters.type !== "all" || filters.schools.length > 0;
   const list = $("list");
-  list.replaceChildren();
+  const scroll = list.scrollTop;
   const frag = document.createDocumentFragment(); // 一次性插入，避免逐条 append 触发多次重排
   let shown = 0;
   const part = cafe?.others[partIndex()];
@@ -485,14 +525,10 @@ function renderList() {
       b.title = t("list.cantSwap", { name: title(OWN_RIG.has(m.name) ? m : partner) });
     }
     let thumb;
-    if (iconUrl(m)) {
+    if (iconUrl(m) && !brokenIcons.has(iconUrl(m))) {
       thumb = document.createElement("img");
-      thumb.src = iconUrl(m);
-    // CDN 挂了或者那边也慢，退回本站同源图标
-    thumb.addEventListener("error", () => { const fb = iconFallbackUrl(m); if (fb && thumb.src !== fb) thumb.src = fb; }, { once: true });
       thumb.alt = "";
-      thumb.loading = "lazy";
-      thumb.decoding = "async";
+      setIcon(thumb, m, true);
     } else {
       thumb = document.createElement("span");
       thumb.textContent = zhBase(m).slice(0, 2);
@@ -515,18 +551,21 @@ function renderList() {
     }
     const meta = document.createElement("span");
     meta.className = "meta" + (cached.has(m.name) ? " cached" : "");
-    meta.textContent = cached.has(m.name) ? t("list.saved") : fmtMB(m.size);
+    meta.textContent = m.localFile ? "本地" : cached.has(m.name) ? t("list.saved") : fmtMB(m.size);
     b.append(meta);
     group.append(b);
     shown++;
   }
-  list.append(frag);
+  list.replaceChildren(frag);
+  if (scroll) list.scrollTop = scroll;
   $("match-count").textContent = filtered || q ? t("list.shownCount", { n: shown }) : t("list.studentsCount", { n: shown });
   if (!shown) {
     const li = document.createElement("li");
     li.className = "muted";
     li.style.padding = "8px";
-    li.textContent = filters["f-downloaded"] && !q && !filtered ? t("list.emptyDownloaded") : filtered ? t("list.emptyFiltered") : t("list.emptySearch");
+    const onlySaved = filters["f-downloaded"] && FILTER_BOXES.slice(1).every(k => !filters[k]) &&
+      filters.type === "all" && !filters.schools.length;
+    li.textContent = onlySaved && !q ? t("list.emptyDownloaded") : filtered ? t("list.emptyFiltered") : t("list.emptySearch");
     list.append(li);
   }
 }
@@ -551,7 +590,7 @@ $("list").addEventListener("click", (e) => {
 let searchTimer = 0;
 $("search").addEventListener("input", () => {
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(renderList, 90);
+  searchTimer = setTimeout(() => { $("list").scrollTop = 0; renderList(); }, 90);
 });
 for (const id of [...FILTER_BOXES, "f-type-all", "f-type-student", "f-type-npc"]) $(id).addEventListener("change", () => { syncFilterUi(); renderList(); });
 $("f-schools").addEventListener("change", () => { syncFilterUi(); renderList(); });
@@ -609,7 +648,7 @@ const memGB = Number(navigator.deviceMemory) || 0;
 const cores = Number(navigator.hardwareConcurrency) || 8;
 const forcedLite = (() => { try { return localStorage.getItem("ba-lite") === "1"; } catch { return false; } })();
 const MOBILE = touchOnly || smallScreen;
-const LOW_POWER = MOBILE && (forcedLite || (memGB > 0 && memGB <= 4) || cores <= 6);
+const LOW_POWER = forcedLite || (MOBILE && ((memGB > 0 && memGB <= 4) || cores <= 6));
 const DPR_CAP = LOW_POWER ? 1 : MOBILE ? 1.5 : 2;
 const TEXTURE_CAP = LOW_POWER ? 1024 : MOBILE ? 2048 : 4096;
 const SHADOW_SIZE = LOW_POWER ? 1024 : MOBILE ? 1536 : 2048;
@@ -617,9 +656,9 @@ const SHADOW_SIZE = LOW_POWER ? 1024 : MOBILE ? 1536 : 2048;
 try { window.__tier = { MOBILE, LOW_POWER, forcedLite, DPR_CAP, TEXTURE_CAP, SHADOW_SIZE, memGB, cores }; } catch {}
 const renderer = new THREE.WebGLRenderer({
   canvas,
-  antialias: !MOBILE,
-  preserveDrawingBuffer: !MOBILE,
-  powerPreference: MOBILE ? "default" : "high-performance",
+  antialias: !MOBILE && !LOW_POWER,
+  preserveDrawingBuffer: false,
+  powerPreference: MOBILE || LOW_POWER ? "default" : "high-performance",
 });
 renderer.setPixelRatio(Math.min(devicePixelRatio || 1, DPR_CAP));
 if (MOBILE) renderer.debug.checkShaderErrors = false;
@@ -640,7 +679,15 @@ canvas.addEventListener("webglcontextrestored", () => {
   if (glWarn) glWarn.hidden = true;
 });
 $("gl-reload")?.addEventListener("click", () => location.reload());
-if (MOBILE && !forcedLite && $("gl-lite")) $("gl-lite").hidden = false;
+if (!forcedLite && $("gl-lite")) $("gl-lite").hidden = false;
+$("lite-toggle").checked = forcedLite;
+$("lite-toggle").onchange = (e) => {
+  try {
+    if (e.target.checked) localStorage.setItem("ba-lite", "1");
+    else localStorage.removeItem("ba-lite");
+    location.reload();
+  } catch { e.target.checked = forcedLite; notice(t("notice.liteSaveFail")); }
+};
 $("gl-lite")?.addEventListener("click", () => {
   try { localStorage.setItem("ba-lite", "1"); } catch {}
   location.reload();
@@ -763,13 +810,17 @@ function mainSize() {
 }
 const narrowStage = () => matchMedia("(max-width: 720px)").matches;
 const previewsOpen = () => !$("previews").classList.contains("hidden");
+let viewSize = { w:1, h:1 }, fitOnResize = false;
 function resize() {
   const { clientWidth: sw, clientHeight: sh } = $("stage");
   const { w, h } = mainSize();
+  const stageChanged = w !== viewSize.w || h !== viewSize.h;
+  viewSize = { w, h };
   const panel = $("controls");
   const ph = panel.offsetHeight ? panel.offsetHeight + 12 : 0; // 0 while hidden
   camera.setViewOffset(w, h, 0, Math.round(ph / 2), w, h);
-  renderer.setSize(sw, sh, false);
+  if (canvas.width !== Math.floor(sw * renderer.getPixelRatio()) ||
+      canvas.height !== Math.floor(sh * renderer.getPixelRatio())) renderer.setSize(sw, sh, false);
   camera.aspect = w / Math.max(h, 1);
   camera.updateProjectionMatrix();
   const pr = renderer.getPixelRatio();
@@ -777,6 +828,17 @@ function resize() {
   outlineUniforms.uWidth.value = 1.3 * pr;
   $("stage").style.setProperty("--previews-w", `${sw - w}px`);
   previewsDirty = true;
+  if (stageChanged && window.__baBooted && model && !fitOnResize && !exporting && lastFraming) {
+    const last = lastFraming, eps = last.dist * 0.002;
+    if (camera.position.distanceTo(last.position) < eps && controls.target.distanceTo(last.target) < eps) {
+      fitOnResize = true;
+      requestAnimationFrame(() => {
+        fitOnResize = false;
+        if (lastFraming === last && model && !exporting && camera.position.distanceTo(last.position) < eps &&
+            controls.target.distanceTo(last.target) < eps) frameModel(true, true);
+      });
+    }
+  }
 }
 let previewsDirty = true; // the previews panel needs a full repaint
 const ro = new ResizeObserver(resize);
@@ -787,20 +849,9 @@ resize();
 
 // ---------- downloading ----------
 let abortCtl = null;
-// 分片与并发：小文件用 64KB 少开线程，大文件用 256KB + 更多线程把带宽吃满。
-const PAR_CHUNK_MIN = 64 * 1024;
-// 整次下载是否被判为「卡死」：parallelFetch 的看门狗会置位，download() 的单流兜底循环也看它。
-let downloadStalled = false;
-const PAR_CHUNK_MID = 128 * 1024;
-const PAR_CHUNK_MAX = 192 * 1024;
-const PAR_WORKERS_MAX = 16;
-// 每条候选线路最多同时用几条连接：单站连接太多反而容易被掐，两个站加起来 ≈ 20 条。
-const HOST_CONN = 10;
-// 上次跑得快的站点记在本地，下次先试它们，省掉一轮探测
 const PROBE_KEY = "ba-fast-hosts";
-const probeCache = new Map(); // url -> { ms } | null（本次会话内复用探测结果）
 function fastHosts() {
-  try { return JSON.parse(localStorage.getItem(PROBE_KEY) || "[]"); } catch { return []; }
+  try { const hosts = JSON.parse(localStorage.getItem(PROBE_KEY) || "[]"); return Array.isArray(hosts) ? hosts : []; } catch { return []; }
 }
 function noteFastHost(url) {
   try {
@@ -811,271 +862,83 @@ function noteFastHost(url) {
   } catch {}
 }
 
-async function probeRange(url, signal) {
-  if (probeCache.has(url)) return probeCache.get(url);
-  const ctl = new AbortController();
-  const onAbort = () => ctl.abort();
-  signal?.addEventListener("abort", onAbort, { once: true });
-  const timer = setTimeout(() => ctl.abort(), 5000);
-  const t0 = performance.now();
-  try {
-    // 跨域时 content-range / accept-ranges 读不到（不在 CORS 暴露头里），
-    // 只能靠状态码 206 判断这条线路支不支持分段，文件大小从 models.json 拿。
-    const res = await fetch(url, { headers: { range: "bytes=0-0" }, signal: ctl.signal });
-    const ms = performance.now() - t0;
-    const ranged = res.status === 206;
-    try { res.body?.cancel?.(); } catch {}
-    const out = ranged ? { url, ms } : null;
-    probeCache.set(url, out);
-    return out;
-  } catch {
-    return null; // 探测失败不写缓存：可能只是一次抖动，下次还得再试
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener("abort", onAbort);
-  }
-}
-
-async function parallelFetch({ urls, total, onProgress, signal }) {
-  if (!total || total < 512 * 1024) return null;
-  const probes = (await Promise.all(urls.map((u) => probeRange(u, signal)))).filter(Boolean);
-  if (!probes.length) return null;
-  // 上次跑得快的站点优先；其余按这次探测耗时排。最快的两个站点一起用（单站限速，双站能把带宽叠起来）。
-  const warm = fastHosts();
-  const rank = (p) => {
-    const i = warm.indexOf(new URL(p.url).host);
-    return i < 0 ? 99 : i;
-  };
-  probes.sort((a, b) => rank(a) - rank(b) || a.ms - b.ms);
-  const fast = probes.slice(0, 2);
-  const hostOf = (i) => fast[i % fast.length] ?? fast[0];
-  const mirrors = probes.map((p) => p.url);
-  for (const p of fast) noteFastHost(p.url);
-
-  // 大文件分片更大、线程更多；总连接数仍受 HOST_CONN 限制（每站各一半）。
-  const PAR_CHUNK = total > 8 * 1024 * 1024 ? PAR_CHUNK_MAX : total > 2 * 1024 * 1024 ? PAR_CHUNK_MID : PAR_CHUNK_MIN;
-  const perHost = Math.max(4, Math.floor(HOST_CONN / Math.max(1, fast.length)));
-  const PAR_WORKERS = Math.min(PAR_WORKERS_MAX, fast.length * perHost, Math.max(6, Math.ceil(total / (256 * 1024))));
-
-
-  const buf = new Uint8Array(total);
-  const count = Math.ceil(total / PAR_CHUNK);
-  let next = 0;
-  let got = 0;
-  // 看门狗用：最后一次收到字节的时间，以及「整体卡住」标记。
-  let lastGot = performance.now();
-  // downloadStalled 提到模块级：parallelFetch 看门狗判定卡死后，外层 attempt 循环也要跟着停。
-  let stalled = (downloadStalled = false);
-
-  const worker = async (offset) => {
-    for (;;) {
-      if (signal?.aborted || stalled) throw new DOMException("已取消", "AbortError");
-      const i = next++;
-      if (i >= count) return;
-      const start = i * PAR_CHUNK;
-      const end = Math.min(total - 1, start + PAR_CHUNK - 1);
-      let ok = false;
-      let lastErr = null;
-      let off = start;
-      const first = hostOf(i + offset).url;
-      for (let a = 0; a < mirrors.length * 3 && !ok; a++) {
-        const target = a === 0 ? first : mirrors[(offset + a) % mirrors.length];
-        try {
-          // GitHub 偶尔会把一个分片提前截断，所以从已收到的位置续传，只补剩下的部分。
-          let guard = 0;
-          while (off <= end) {
-            if (guard++ > 4) throw new Error("分片反复截断");
-            // 单个分片也给一个超时：线路卡住时不能让整个下载永远停在这里，
-            // 超时就按已收到位置续传，超几次之后换下一条线路。
-            const chunkCtl = new AbortController();
-            const onOuterAbort = () => chunkCtl.abort();
-            signal?.addEventListener("abort", onOuterAbort, { once: true });
-            const chunkTimer = setTimeout(() => chunkCtl.abort(), 15000);
-            try {
-              const res = await fetch(target, {
-                headers: { range: `bytes=${off}-${end}` },
-                signal: chunkCtl.signal,
-                priority: "high",
-              });
-              if (!res.ok) throw new Error(`HTTP ${res.status}`);
-              const reader = res.body.getReader();
-              for (;;) {
-                const { done: finished, value } = await reader.read();
-                if (finished) break;
-                buf.set(value, off);
-                off += value.length;
-                got += value.length;
-                lastGot = performance.now();
-                onProgress?.(got, total);
-              }
-            } finally {
-              clearTimeout(chunkTimer);
-              signal?.removeEventListener("abort", onOuterAbort);
-            }
-            if (off <= end) await new Promise((r) => setTimeout(r, 250));
+// Only successful writes count as offline downloads. Do not hold up rendering on
+// cache writes, but let explicit offline/preload actions wait for confirmation.
+const pendingWrites = new Map();
+function storeModel(m, key, buffer) {
+  const job = cachePut(key, new Blob([buffer], { type:"model/gltf-binary" }))
+    .then(ok => {
+      if (pendingWrites.get(key) === job) {
+        pendingWrites.delete(key);
+        if (ok) {
+          cached.add(m.name);
+          syncStorageText();
+          if ($("f-downloaded").checked) renderList();
+          for (const b of $("list").querySelectorAll("button.item")) if (b.dataset.name === m.name) {
+            b.querySelector(".meta").classList.add("cached");
+            b.querySelector(".meta").textContent = t("list.saved");
           }
-          ok = true;
-        } catch (e) {
-          if (signal?.aborted) throw e;
-          lastErr = e;
-          await new Promise((r) => setTimeout(r, 300));
         }
       }
-      if (!ok) throw lastErr ?? new Error("分段下载失败");
-    }
-  };
-
-  // 整体看门狗：连续 20 秒没有任何新字节就主动放弃，让 download() 落到单流兜底，
-  // 而不是让用户对着不动的进度条干等。
-  const watchdog = setInterval(() => {
-    if (performance.now() - lastGot > 20000) {
-      clearInterval(watchdog);
-      stalled = true;
-      downloadStalled = true;
-    }
-  }, 2000);
-  try {
-    await Promise.all(Array.from({ length: Math.min(PAR_WORKERS, count) }, (_, k) => worker(k)));
-  } finally {
-    clearInterval(watchdog);
-  }
-  return new Blob([buf], { type: "model/gltf-binary" });
+      return ok;
+    });
+  pendingWrites.set(key, job);
+  return job;
 }
-
-async function download(m, onProgress, signal) {
-  downloadStalled = false;
+async function download(m, onProgress, signal, persist = false) {
+  checkAbort(signal);
+  if (m.localFile) return validateGlb(await m.localFile.arrayBuffer(), m.size);
   const key = modelUrl(m);
   const hit = await cacheGet(key);
-  if (hit) return hit.arrayBuffer();
+  checkAbort(signal);
+  if (hit) {
+    try { return await verifyModel(await hit.arrayBuffer(), m); }
+    catch (err) { console.warn("[cache] 忽略损坏的模型", m.name, err); await cacheDelete(key); cached.delete(m.name); }
+  }
   requestPersist();
-
-  // 把整条响应读完；4 秒才拿到不到 120KB 就判定这条线路太慢，换下一个镜像
-  // （最后一个候选加 patient：再慢也读完，免得全都不达标时报错）
-  const readAll = async (res, patient, floor = 120 * 1024) => {
-    const total = Number(res.headers.get("content-length")) || m.size;
-    const reader = res.body.getReader();
-    const chunks = [];
-    let got = 0;
-    const started = performance.now();
-    for (;;) {
-      const { done: finished, value } = await reader.read();
-      if (finished) break;
-      chunks.push(value);
-      got += value.length;
-      onProgress?.(got, total);
-      const secs = (performance.now() - started) / 1000;
-      if (!patient && secs > 4 && got < floor && total > floor * 3) {
-        try { await reader.cancel(); } catch {}
-        const slow = new Error("线路太慢，换镜像");
-        slow.slow = true;
-        throw slow;
+  const encoded = m.file.split("/").map(encodeURIComponent).join("/");
+  const bundled = new URL("./models/" + encoded, import.meta.url).href;
+  const priority = [];
+  if (LOOPBACK || hostedModels.has(m.file)) priority.push(bundled);
+  if (LOOPBACK && hostedModels.has(m.file)) priority.push(PUBLIC_SITE + "models/" + encoded);
+  if (hostedModels.has(m.file)) priority.push(SELF_CDN + "/models/" + encoded);
+  const warm = fastHosts();
+  const rank = url => { const n = warm.indexOf(new URL(url).host); return n < 0 ? 99 : n; };
+  const mirrors = mirrorList(m.file).filter(url => url !== localUrl(m.file)).sort((a,b) => rank(a) - rank(b));
+  let buf = null, lastError = null;
+  const opts = { signal, total:m.size, onProgress };
+  const attempt = async (url, patient = false, timeout = 6000) => {
+    try {
+      const out = await verifyModel(await fetchWhole(url, { ...opts, patient, timeout }), m);
+      checkAbort(signal);
+      if (mirrors.includes(url)) noteFastHost(url);
+      return out;
+    } catch (e) {
+      checkAbort(signal);
+      lastError = e;
+      return null;
+    }
+  };
+  for (const url of priority) {
+    if (buf || (navigator.onLine === false && url !== bundled)) break;
+    buf = await attempt(url, false, 4000);
+  }
+  if (!buf && navigator.onLine === false) throw new Error("当前离线，模型尚未保存。可从本机导入 GLB。");
+  if (!buf) {
+    try {
+      const result = await fetchParts(mirrors, { ...opts, workers:persist ? 3 : LOW_POWER ? 4 : 8 });
+      if (result) {
+        buf = await verifyModel(result.buffer, m);
+        noteFastHost(result.fastest);
       }
-    }
-    return new Blob(chunks, { type: "model/gltf-binary" });
-  };
-
-  // 12 秒还没收到响应头就算这条线路不通，换下一个（首字节之后的传输不再计时）
-  const fetchFirstByte = (target, ms = 12000) => {
-    const ctl = new AbortController();
-    const onAbort = () => ctl.abort();
-    signal?.addEventListener("abort", onAbort, { once: true });
-    const timer = setTimeout(() => ctl.abort(), ms);
-    return fetch(target, { signal: ctl.signal, priority: "high" }).finally(() => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-    });
-  };
-
-  // 单个地址：失败（断网抖动 / 连接被重置）重试一次；HTTP 错误与「太慢」不重试。
-  // 额外校验：镜像有时回 200 但内容是几字节的错误文本，或下载被截断 —— 这两种都当成失败换线路。
-  const looksWhole = (b) => {
-    if (!b || b.size < 12) return false;
-    if (m.size && b.size !== m.size) return false;
-    return true;
-  };
-  const attempt = async (target, patient = false, floor = 120 * 1024) => {
-    let lastErr = null;
-    for (let i = 0; i < 2; i++) {
-      if (signal?.aborted || downloadStalled) throw new DOMException("已取消", "AbortError");
-      try {
-        const res = await fetchFirstByte(target);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const b = await readAll(res, patient, floor);
-        if (!looksWhole(b)) throw new Error(`内容不完整（${b.size} 字节）`);
-        return b;
-      } catch (e) {
-        if (signal?.aborted) throw e;
-        lastErr = e;
-        if (e.slow || e.message.startsWith("HTTP ") || e.name === "AbortError") break;
-        await new Promise((r) => setTimeout(r, 600));
-      }
-    }
-    throw lastErr;
-  };
-
-  let blob = null;
-  // ① 本机 /m/ 代理；② 同源自带的 models/（常用学生随站点一起发布，任何网络都能拿）；
-  // ③ 直连 GitHub + 镜像（先多连接分段，不行再退回单流）。
-  const bundled = new URL(`./models/${encodeURIComponent(m.file)}`, import.meta.url).href;
-  // 只有站点里真正内置的那 10 个走 CDN，别的直接跳过（避免每条都吃一次 404）
-  const cdnModel = `${SELF_CDN}/models/${encodeURIComponent(m.file)}`;
-  const onLocalHost = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
-  const targets0 = SELF_BUNDLED.includes(m.file)
-    ? onLocalHost
-      ? [localUrl(m.file), bundled, cdnModel]
-      : [cdnModel, localUrl(m.file), bundled]
-    : [localUrl(m.file), bundled];
-  // 站点自托管：models-hosted.json 里有的，先直接同源单流拿（不经过任何镜像，国内最稳）。
-  // 门槛比镜像高：4 秒拿不到 320KB（≈80KB/s）就放弃，别让半死的同源把整次下载拖住。
-  if (!onLocalHost && hostedModels.has(m.file)) {
-    try {
-      blob = await attempt(bundled, false, 320 * 1024);
-    } catch (e) {
-      if (signal?.aborted) throw e;
-    }
+    } catch (e) { checkAbort(signal); lastError = e; }
   }
-  // 内置模型在非本地主机上：CDN 与同源两条线路一起多连接下载，谁快用谁，总带宽叠加。
-  if (!blob && !onLocalHost && SELF_BUNDLED.includes(m.file)) {
-    try {
-      blob = await parallelFetch({ urls: [cdnModel, bundled], total: m.size, onProgress, signal });
-    } catch (e) {
-      if (signal?.aborted) throw e;
-    }
-  }
-  for (const target of blob ? [] : targets0) {
-    try {
-      blob = await attempt(target);
-      break;
-    } catch (e) {
-      if (signal?.aborted) throw e;
-    }
-  }
-  if (!blob) {
-    const targets = mirrorList(m.file).filter((u) => u !== localUrl(m.file));
-    try {
-      blob = await parallelFetch({ urls: targets, total: m.size, onProgress, signal });
-    } catch (e) {
-      if (signal?.aborted) throw e;
-    }
-    let lastErr = null;
-    // 分段下载卡死后看门狗会置位 downloadStalled；这里进入单流兜底前必须复位，否则 attempt 会立刻抛
-    // AbortError，整个加载静默中断（进度条卡住、不报错）
-    downloadStalled = false;
-    for (let i = 0; !blob && i < targets.length; i++) {
-      if (signal?.aborted) throw new DOMException("已取消", "AbortError");
-      try {
-        blob = await attempt(targets[i], i === targets.length - 1);
-        break;
-      } catch (e) {
-        lastErr = e;
-      }
-    }
-    if (!blob) throw lastErr ?? new Error("模型下载失败");
-  }
-  // 写入 Cache Storage 只是为了下次秒开，不能让它挡住这次加载（某些浏览器/隐私模式下 put 会一直挂住）
-  void cachePut(key, blob);
-  cached.add(m.name);
-  return blob.arrayBuffer();
+  for (let i = 0; !buf && i < mirrors.length; i++) buf = await attempt(mirrors[i], i === mirrors.length - 1);
+  checkAbort(signal);
+  if (!buf) throw lastError || new Error("模型下载失败");
+  const write = storeModel(m, key, buf);
+  if (persist && !(await write)) throw new Error("浏览器无法保存模型，请检查存储空间或隐私设置");
+  return buf;
 }
 
 // ---------- puppets: one loaded student model, prepared for display ----------
@@ -2061,8 +1924,9 @@ function disposePuppet(p) {
   p.mixer.stopAllAction();
   p.mixer.uncacheRoot(p.root);
   p.root.removeFromParent();
-  const mats = new Set(), texs = new Set();
+  const mats = new Set(), texs = new Set(), skeletons = new Set();
   p.root.traverse((o) => {
+    if (o.isSkinnedMesh && !o.userData.borrowed && o.skeleton) skeletons.add(o.skeleton);
     if (o.geometry && !o.userData.isOutline && !o.userData.borrowed) o.geometry.dispose();
     for (const m of [o.material, o.userData.origMat, o.userData.toonMat, o.userData.mxMat].flat()) {
       if (!m || m === outlineMaterial) continue;
@@ -2070,6 +1934,7 @@ function disposePuppet(p) {
       if (!o.userData.borrowed) for (const v of Object.values(m)) if (v?.isTexture) texs.add(v);
     }
   });
+  skeletons.forEach(s => s.dispose());
   mats.forEach((m) => m.dispose());
   texs.forEach((t) => t !== gradientMap && !isSharedMxTexture(t) && t.dispose());
 }
@@ -2495,15 +2360,100 @@ let swap = null;    // { donor, ... } when another student's motion is used
 let action = null;  // the playing AnimationAction (on the donor when swapping)
 let playing = true;
 let loadToken = 0;
+let localSerial = 0;
+$("import-glb").onclick = () => $("local-glb").click();
+$("local-glb").onchange = async e => {
+  const files = [...e.target.files];
+  e.target.value = "";
+  let first, invalid = 0;
+  for (const f of files) {
+    try {
+      if (f.size < 20 || f.size > 128 * 1024 * 1024) throw new Error("文件大小超出支持范围");
+      const head = new DataView(await f.slice(0, 20).arrayBuffer());
+      if (head.getUint32(0,true) !== 0x46546c67 || head.getUint32(4,true) !== 2 ||
+          head.getUint32(8,true) !== f.size || head.getUint32(16,true) !== 0x4e4f534a) throw new Error("文件格式不正确");
+      const base = f.name.replace(/\.glb$/i, "") || "未命名";
+      const n = ++localSerial;
+      const m = { name:"本地 " + n + " · " + base, base, file:"local/" + n + ".glb",
+        variant:"本地文件 " + n, display:base, size:f.size, localFile:f };
+      models.unshift(m);
+      byName.set(m.name, m);
+      first ??= m;
+    } catch { ++invalid; }
+  }
+  if (first) {
+    $("search").value = "";
+    $("filter-clear").click();
+    setPickMode("model");
+    $("list").scrollTop = 0;
+    $("sidebar").classList.remove("open");
+    void load(first, null, undefined, false);
+  }
+  notice(invalid ? t("notice.importSkipped", { n: invalid }) : t("notice.imported"));
+};
 const driver = () => swap?.donor ?? model;
 
+let loadingPair = false, toastTimer;
+function notice(message) {
+  const node = $("notice");
+  node.textContent = message;
+  node.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { node.hidden = true; }, 3800);
+}
+function failLoad(message, retry) {
+  $("error").textContent = message;
+  const actions = document.createElement("div");
+  actions.className = "load-actions";
+  const button = (label, fn, cls) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.className = "btn small " + cls;
+    b.onclick = fn;
+    actions.append(b);
+  };
+  if (retry) button("重试", retry, "retry");
+  button("选择模型", () => { show(model ? null : "empty"); setPickMode("model"); setSidebar(true); }, "subtle");
+  if (model) button("返回预览", () => { show(null); updateHash(); }, "subtle");
+  $("error").append(actions);
+  show("error");
+}
+function restorePair() {
+  loadingPair = false;
+  current = model?.entry ?? null;
+  motionSrc = swap?.donor.entry ?? null;
+  setPickMode(pickMode);
+  if (model) updateChips();
+  $("cancel-load").hidden = true;
+}
+$("cancel-load").onclick = () => {
+  if (!loadingPair) return;
+  ++loadToken;
+  abortCtl?.abort();
+  restorePair();
+  show(model ? null : "empty");
+  if (model) updateHash();
+  else history.replaceState(history.state, "", location.pathname + location.search);
+};
 function show(id) {
+  $("cancel-load").hidden = id !== "loading" || !loadingPair;
   for (const x of ["empty", "loading", "error"]) $(x).classList.toggle("hidden", x !== id);
 }
 
 async function parseModel(entry, signal, progress) {
   const buf = await download(entry, progress, signal);
-  const gltf = await new GLTFLoader().parseAsync(buf, "");
+  checkAbort(signal);
+  const loader = new GLTFLoader();
+  if (entry.localFile) {
+    const manager = new THREE.LoadingManager();
+    manager.setURLModifier(url => {
+      if (/^(?:blob:|data:)/i.test(url)) return url;
+      throw new Error("本地模型必须内嵌所有贴图和缓冲区。");
+    });
+    loader.manager = manager;
+  }
+  const gltf = await loader.parseAsync(buf, "");
   // merged duplicates: same model, extra animations -> add their clips, labelled "Clip (Label)"
   for (const { name, label } of entry.extras ?? []) {
     const extra = byName.get(name);
@@ -2609,12 +2559,12 @@ function stripGlb(buf) {
 }
 
 // Load a model and/or a motion source; keeps the current animation name when possible.
-async function load(modelEntry, motionEntry, wantAnim) {
+async function load(modelEntry, motionEntry, wantAnim, preserveInteraction = true) {
   if (!modelEntry) return;
   // Changing the model during a furniture interaction keeps the interaction: its student's motion now
   // drives the new model (motion swap), and the other participants stay as picked.
   let keepCafe = null;
-  if (cafe) {
+  if (preserveInteraction && cafe) {
     keepCafe = { id: cafe.it.id, picks: cafePicks() };
     if (modelEntry !== current && (motionEntry ?? null) === motionSrc) motionEntry = cafe.host.entry;
     wantAnim = undefined;
@@ -2628,6 +2578,9 @@ async function load(modelEntry, motionEntry, wantAnim) {
   }
   if (wantAnim == null) wantAnim = action?.getClip().name;
   const token = ++loadToken;
+  ++cafeToken;
+  cafeCtl?.abort();
+  loadingPair = true;
   abortCtl?.abort();
   abortCtl = new AbortController();
   const signal = abortCtl.signal;
@@ -2649,22 +2602,27 @@ async function load(modelEntry, motionEntry, wantAnim) {
     $("loading-text").textContent = text;
     show("loading");
   };
+  let newModel = null, newDonor = null;
   try {
-    let newModel = null, newDonor = null;
     if (model?.entry !== modelEntry) {
       begin(cached.has(modelEntry.name) ? t("loading.model", { name: title(modelEntry) }) : t("loading.downloading", { name: title(modelEntry) }));
       newModel = makePuppet(await parseModel(modelEntry, signal, progressModel(title(modelEntry))), modelEntry);
-      if (token !== loadToken) return disposePuppet(newModel);
+      if (token !== loadToken) return;
     }
     const keepDonor = motionEntry && swap?.donor.entry === motionEntry;
     if (motionEntry && !keepDonor) {
       begin(cached.has(motionEntry.name) ? t("loading.motionsFrom", { name: title(motionEntry) }) : t("loading.downloadingMotionsFrom", { name: title(motionEntry) }));
       newDonor = makePuppet(await parseModel(motionEntry, signal, progressMotion(title(motionEntry))), motionEntry);
-      if (token !== loadToken) { disposePuppet(newModel); disposePuppet(newDonor); return; }
+      if (token !== loadToken) return;
     }
 
     // tear down the old pairing, then build the new one
     const oldDonor = swap?.donor;
+    ++haloDonorToken;
+    ++gunDonorToken;
+    clearHaloDonorClones();
+    clearGunDonorClones();
+    clearOwnWeaponClones();
     clearCafe();
     if (model) unbindSwap(model, swap);
     swap = null;
@@ -2675,6 +2633,7 @@ async function load(modelEntry, motionEntry, wantAnim) {
     if (oldDonor && oldDonor !== donor) disposePuppet(oldDonor);
     if (donor) { donor.mixer.stopAllAction(); swap = bindSwap(model, donor); }
 
+    loadingPair = false;
     $("controls").classList.remove("hidden");
     setupMouthMenu();
     syncHaloOptions();
@@ -2694,13 +2653,19 @@ async function load(modelEntry, motionEntry, wantAnim) {
     $("retarget-note").classList.add("hidden");
     updateChips();
     show(null);
-    await refreshCacheState();
+    void refreshCacheState();
     if (keepCafe && token === loadToken) await loadCafe(keepCafe.id, keepCafe.picks);
+    newModel = newDonor = null;
+    return token === loadToken;
   } catch (e) {
-    if (token !== loadToken || e.name === "AbortError") return;
-    console.error(e);
-    $("error").textContent = t("error.load", { err: e.message });
-    show("error");
+    if (token !== loadToken || signal.aborted) return false;
+    console.warn("[model]", e);
+    restorePair();
+    failLoad(t("error.load", { err:e.message }), () => load(modelEntry, motionEntry, wantAnim, preserveInteraction));
+    return false;
+  } finally {
+    if (newModel && newModel !== model) disposePuppet(newModel);
+    if (newDonor && newDonor !== swap?.donor) disposePuppet(newDonor);
   }
 }
 
@@ -2737,12 +2702,13 @@ function setupMouthMenu() {
 function updateChips() {
   const setChip = (id, entry, text) => {
     const img = $(id).querySelector("img");
-    const u = iconUrl(entry);
-    if (u) img.src = u; else img.removeAttribute("src");
+    setIcon(img, entry);
     $(id).querySelector("b").textContent = text;
   };
   setChip("chip-model", current, title(current) ?? "—");
   setChip("chip-motion", motionSrc ?? current, motionSrc ? title(motionSrc) : t("controls.ownMotions"));
+  $("delete-model").hidden = !!current?.localFile;
+  $("share-link").disabled = !!(current?.localFile || motionSrc?.localFile);
   $("reset-motion").classList.toggle("hidden", !motionSrc);
   $("swap-pair").disabled = !motionSrc;
   const fixed = OWN_RIG.has(current?.name);
@@ -2791,7 +2757,14 @@ function setLab(on) {
   $("lab-dialog")?.close();
   try { if (on) localStorage.setItem(LAB_KEY, "1"); else localStorage.removeItem(LAB_KEY); } catch {}
   if (on && model) { fillHaloDonors(); fillGunDonors(); }
-  if (!on) { clearGunDonorClones(); gunBorrow = ""; try { localStorage.removeItem(GUN_KEY); } catch {} if (model) { const sel = $("gun-src"); if (sel) sel.value = ""; applyOptionalProps(); attachOwnWeaponToHand(); } }
+  if (!on) {
+    ++gunDonorToken;
+    clearGunDonorClones();
+    gunBorrow = "";
+    try { localStorage.removeItem(GUN_KEY); } catch {}
+    $("halo-src").value = $("gun-src").value = "";
+    if (model) { applyHalo(); applyOptionalProps(); attachOwnWeaponToHand(); }
+  }
 }
 // 换父节点但保持世界变换不变（否则遇到父级带缩放的骨骼，光环会被放大成巨型圆环）
 function reparentKeepWorld(obj, newParent) {
@@ -2847,7 +2820,8 @@ async function applyHaloDonor() {
   if (!pick || pick === "off") return;
   const entry = byName.get(pick);
   if (!entry) return;
-  for (const h of model.haloMeshes) h.visible = false;
+  // Retain the normal halo until the requested replacement is ready.
+  haloFor(model, swap, $("halo").value);
   const donor = await haloDonorPuppet(entry).catch((e) => { console.warn("借用光环失败", e); return null; });
   if (!donor || token !== haloDonorToken || !model) return;
   donor.root.updateMatrixWorld(true);
@@ -2855,6 +2829,7 @@ async function applyHaloDonor() {
   const meshes = [];
   donor.root.traverse((o) => { if (o.isMesh && /halo/i.test(o.name)) meshes.push(o); });
   if (!meshes.length || !model.head) return;
+  haloFor(model, swap, "off");
   const inv = new THREE.Matrix4().copy(srcHead.matrixWorld).invert();
   for (const m of meshes) {
     m.updateWorldMatrix(true, false);
@@ -3102,7 +3077,7 @@ function wireLab() {
     else { msg.textContent = "密码不对，再试试。"; pass.select(); }
   });
   $("lab-lock")?.addEventListener("click", () => setLab(false));
-  $("halo-src")?.addEventListener("change", () => { applyHaloDonor(); applyHalo(); });
+  $("halo-src")?.addEventListener("change", applyHalo);
   $("gun-src")?.addEventListener("change", () => {
     const v = $("gun-src").value;
     gunBorrow = v;
@@ -3116,8 +3091,11 @@ wireLab();
 // Halo: the model's own, the motion student's (moved onto the model's head), or none.
 function applyHalo() {
   const sel = $("halo-src");
-  if (sel && sel.value && sel.value !== "off") { applyHaloDonor(); return; }
-  haloFor(model, swap, $("halo").value);
+  if (!model) return;
+  if (sel?.value && sel.value !== "off") { void applyHaloDonor(); return; }
+  ++haloDonorToken;
+  clearHaloDonorClones();
+  haloFor(model, swap, sel?.value === "off" ? "off" : $("halo").value);
 }
 function haloFor(model, swap, mode) {
   const borrowed = !!(swap && mode === "motion" && model.head);
@@ -3258,6 +3236,11 @@ function syncMouthVisibility() {
 
 function playClip(name) {
   if (!model) return;
+  if (cafeCtl && !cafeCtl.signal.aborted) {
+    ++cafeToken;
+    cafeCtl.abort();
+    if (!loadingPair) show(null);
+  }
   if (cafe && name !== cafe.clipName) { clearCafe(); fillAnimOptions(); syncCafeOptions(); }
   const d = driver();
   if (action) action.stop();
@@ -3594,7 +3577,7 @@ function framePosedModel(moveCamera, steady) {
   // 竖屏时横向视野窄得多，只按高度算距离会把宽场景（家具互动、多人胜利）裁掉
   const vHalf = THREE.MathUtils.degToRad(camera.fov / 2);
   const hHalf = Math.atan(Math.tan(vHalf) * Math.max(0.2, camera.aspect));
-  const dist = Math.max(size.y / 2 / Math.tan(vHalf), size.x / 2 / Math.tan(hHalf), 0.01) * 1.15 / usable;
+  const dist = Math.max(size.y / 2 / Math.tan(vHalf) / usable, size.x / 2 / Math.tan(hHalf), 0.01) * 1.15;
   const last = lastFraming, tol = last && last.dist * 0.002;
   const untouched = last && camera.position.distanceTo(last.position) < tol && controls.target.distanceTo(last.target) < tol;
   const close = untouched && Math.abs(dist / last.dist - 1) < STEADY && center.distanceTo(last.target) < STEADY * last.dist;
@@ -4045,10 +4028,10 @@ const exportRenderer = {
     const clip = action?.getClip();
     const motion = motionSrc ? ` + ${title(motionSrc)}` : "";
     return {
-      ready: !!model,
+      ready: !!model && !loadingPair,
       clip: zhClip(clip?.name ?? "", furnitureZh),
       duration: clip?.duration ?? 0,
-      time: action ? action.time % (clip.duration || 1) : 0,
+      time: action ? Math.min(action.time, clip.duration || 0) : 0,
       speed: Number($("speed").value) || 1,
       viewportAspect: mainSize().w / mainSize().h,
       base: `${title(current) ?? "模型"}${motion}${clip ? " - " + zhClip(clip.name, furnitureZh) : ""}`,
@@ -4060,17 +4043,19 @@ const exportRenderer = {
     return (crop === "view" ? viewCropFor(times, padding, shadow) : cropFor(times, padding, shadow)).aspect;
   },
   begin({ width, height, transparent, shadow, fit = false, crop = false, padding = 0.08, times = [] }) {
-    exporting = true;
     const saved = {
-      playing, time: action?.time, background: scene.background, backdrop: backdrop.quad.visible, env: envRoot.visible, envTime: env?.action?.time, ground: ground.visible, castShadow: sun.castShadow,
+      playing, time:action?.time, paused:action?.paused, enabled:action?.enabled, background:scene.background, backdrop:backdrop.quad.visible, env:envRoot.visible, envTime:env?.action?.time, ground:ground.visible, castShadow:sun.castShadow,
       uRes: outlineUniforms.uRes.value.clone(), uWidth: outlineUniforms.uWidth.value,
       clearColor: renderer.getClearColor(new THREE.Color()), clearAlpha: renderer.getClearAlpha(),
     };
+    exporting = true;
+    this.state = { saved, rt:null };
     playing = false;
     syncPlayButton();
     // 手机上不开 MSAA：4× 采样在移动 GPU 上会直接把导出速度砍半
     const mobileExport = matchMedia("(pointer: coarse)").matches || innerWidth <= 720;
     const rt = new THREE.WebGLRenderTarget(width, height, { samples: mobileExport ? 0 : 4 });
+    this.state.rt = rt;
     rt.texture.colorSpace = THREE.SRGBColorSpace;
     const cam = camera.clone();
     cam.clearViewOffset();
@@ -4136,7 +4121,10 @@ const exportRenderer = {
     const st = this.state;
     if (!st) return;
     const { saved, rt } = st;
-    rt.dispose();
+    this.state = null;
+    exporting = false;
+    renderer.setRenderTarget(null);
+    rt?.dispose();
     scene.background = saved.background;
     backdrop.quad.visible = saved.backdrop;
     envRoot.visible = saved.env;
@@ -4146,13 +4134,15 @@ const exportRenderer = {
     renderer.setClearColor(saved.clearColor, saved.clearAlpha);
     outlineUniforms.uRes.value.copy(saved.uRes);
     outlineUniforms.uWidth.value = saved.uWidth;
-    if (action && saved.time != null) action.time = saved.time;
-    step(0);
+    if (action && saved.time != null) {
+      action.time = saved.time;
+      action.paused = saved.paused;
+      action.enabled = saved.enabled;
+    }
     playing = saved.playing;
+    step(0);
     syncPlayButton();
-    this.state = null;
-    exporting = false;
-    clock.getDelta(); // don't jump ahead by the time the export took
+    clock.getDelta();
     resize();
   },
 };
@@ -4160,20 +4150,23 @@ $("export-btn").addEventListener("click", async () => {
   if (!model) return;
   try {
     const { openExport } = await import("./export.js");
-    openExport(exportRenderer);
+    await openExport(exportRenderer);
   } catch (e) {
-    console.error(e);
+    console.warn("[export]", e);
+    notice(t("notice.exportFail"));
   }
 });
 // ---------- random pick & swap ----------
 // Picks from the students currently listed (so search and "Downloaded only" narrow it down).
 function randomPick() {
   const shown = [...document.querySelectorAll("#list button.item")].map((b) => byName.get(b.dataset.name));
-  const all = models.filter((m) => !m.mergedInto);
-  const pool = (shown.length ? shown : all).filter((m) => m !== current && m !== motionSrc && (pickMode !== "motion" || canPair(m, current)));
+  const pool = shown.filter(m => m && m !== current && m !== motionSrc &&
+    (pickMode !== "motion" || canPair(m, current)) && (partIndex() < 0 || canPair(m, cafe?.others[partIndex()]?.orig)));
+  if (!pool.length) notice(t("notice.noMoreRandom"));
   if (!pool.length) return;
   const pick = pool[Math.floor(Math.random() * pool.length)];
-  if (pickMode === "voice") { voiceTarget = pick; renderList(); openVoiceDialog(pick); }
+  if (partIndex() >= 0 && cafe?.others[partIndex()]) { setParticipant(partIndex(), pick); setPickMode("model"); }
+  else if (pickMode === "voice") { voiceTarget = pick; renderList(); openVoiceDialog(pick); }
   else if (pickMode === "motion" && current) load(current, pick);
   else load(pick, motionSrc === pick ? null : motionSrc);
 }
@@ -4245,18 +4238,29 @@ addEventListener("keydown", (e) => {
 
 $("delete-model").addEventListener("click", async () => {
   if (!current) return;
-  await cacheDelete(modelUrl(current));
+  const key = modelUrl(current);
+  await pendingWrites.get(key);
+  await cacheDelete(key);
+  resetOfflineMark();
   await refreshCacheState();
 });
 $("clear-all").addEventListener("click", async () => {
+  await Promise.allSettled([...pendingWrites.values()]);
   try { await caches.delete(CACHE_NAME); } catch {}
+  resetOfflineMark();
   cachePromise = null;
   await refreshCacheState();
 });
 
 // ---------- deep links ----------
 function updateHash() {
-  if (!current) return;
+  if (!current || loadingPair) return;
+  const privatePair = !!(current.localFile || motionSrc?.localFile || cafe?.others.some(o => o.entry.localFile));
+  $("share-link").disabled = privatePair;
+  if (privatePair) {
+    if (location.hash) history.replaceState(history.state, "", location.pathname + location.search);
+    return;
+  }
   const p = new URLSearchParams({ model: current.name });
   if (motionSrc) p.set("motion", motionSrc.name);
   if (cafe) {
@@ -4266,10 +4270,12 @@ function updateHash() {
   }
   else if (action) p.set("anim", action.getClip().name);
   if (env?.key.startsWith("furn:")) p.set("env", env.key.slice(5)); // uploaded environments are local files
-  history.replaceState(null, "", "#" + p.toString());
+  if (location.hash !== "#" + p.toString()) history.replaceState(history.state, "", "#" + p.toString());
 }
-function fromHash() {
-  const p = new URLSearchParams(location.hash.slice(1));
+let linkRevision = 0;
+async function fromHash() {
+  const revision = ++linkRevision;
+  const p = linkParams(location.hash);
   const resolve = (n) => { const e = byName.get(n ?? ""); return e?.mergedInto ? byName.get(e.mergedInto) : e; };
   const m = resolve(p.get("model"));
   const mo = resolve(p.get("motion")) ?? null;
@@ -4279,52 +4285,78 @@ function fromHash() {
     const k = w.indexOf(":"), e = k > 0 && resolve(w.slice(k + 1));
     if (e) picks.set(w.slice(0, k), e);
   }
-  const ev = p.get("env");
-  if (ev && envWanted !== `furn:${ev}` && envReady) pickEnv(`furn:${ev}`);
-  if (m && (m !== current || mo !== motionSrc)) load(m, mo, p.get("anim")).then(() => fu && fu !== cafe?.it.id && loadCafe(fu, picks));
-  else if (fu && fu !== cafe?.it.id) loadCafe(fu, picks);
+  const ev = p.get("env"), anim = p.get("anim");
+  if (!m) {
+    if (p.has("model")) notice(t("notice.linkModelMissing"));
+    return;
+  }
+  if (loadingPair || model?.entry !== m || (swap?.donor.entry ?? null) !== mo) {
+    if (!await load(m, mo, anim, false)) return;
+  } else if (!fu) {
+    if (anim && driver().clips.some(c => c.name === anim)) playClip(anim);
+    else if (anim || cafe) { clearCafe(); setClips(); syncCafeOptions(); }
+    else updateHash();
+  }
+  const token = loadToken, before = action, interaction = cafeToken;
+  if ((ev && !furnitureEnvs.some(f => f.id === ev)) || (fu && !cafeData.interactions.some(it => it.id === fu))) {
+    await interactionsReady;
+  }
+  if (revision !== linkRevision || token !== loadToken || action !== before || interaction !== cafeToken) return;
+  if (ev && envWanted !== "furn:" + ev && envReady) void pickEnv("furn:" + ev);
+  if (fu) {
+    if (!cafeData.interactions.some(it => it.id === fu)) notice(t("notice.cafeUnavailable"));
+    else await loadCafe(fu, picks);
+  }
 }
-addEventListener("hashchange", fromHash);
+function followLink() { fromHash().catch(e => { console.warn("[link]", e); notice(t("notice.linkLoadFail")); }); }
+$("share-link").onclick = async () => {
+  if (!current || loadingPair || current.localFile || motionSrc?.localFile) return;
+  updateHash();
+  if ($("share-link").disabled) return;
+  const url = (LOOPBACK ? PUBLIC_SITE : location.origin + location.pathname) + location.hash;
+  try { await navigator.clipboard.writeText(url); notice(t("notice.linkCopied")); }
+  catch { window.prompt("复制当前组合链接", url); }
+};
 
 
 // ---------- cafe furniture interactions ----------
 // furniture/cafe_interactions.json describes each interaction as a looping timeline: clip segments for the
 // furniture and for each student slot, plus mouth-change events. The segments are spliced into one clip per
 // puppet, so the usual play/scrub controls drive everything; furniture and other students follow the model's time.
-let cafeData = await (async () => {
-  try {
-    const buf = await fetchAsset("furniture/cafe_interactions.json");
-    return JSON.parse(new TextDecoder().decode(buf));
-  } catch (e) {
-    console.warn("[cafe] 互动数据加载失败，家具与胜利标签暂缺", e);
-    return null;
-  }
-})();
+// Keep bundled field and victory interactions available even when every mirror is offline.
+const cafeData = { interactions: [] };
+let interactionsReady = Promise.resolve();
 const byFile = new Map(models.map((m) => [m.file, m]));
 // in-game furniture names (SchaleDB; fandom wiki for the one SchaleDB lacks), keyed by furniture id
-const furnitureNames = await fetch("./furniture-names.json").then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
 // "Together" interactions: the game plays a piece's MakeTrack groups (each student's own seat) and its
 // RequiredTrack + AddTrack groups side by side when those students are all in the cafe, but the export lists
 // each group separately (e.g. the Tea Party Table: Seia + Mika, and Nagisa). Combine the groups that fit
 // (same length, different students; the biggest groups first) into one extra interaction.
-for (const [fid, list] of Object.entries(Object.groupBy(cafeData?.interactions ?? [], (it) => it.furnitureId))) {
-  const groups = list.filter((it) => /__(Make|Required|Add)Track_/.test(it.id))
-    .sort((a, b) => b.studentSlots.length - a.studentSlots.length);
-  const picked = [], used = new Set();
-  for (const it of groups) {
-    const files = it.studentSlots.map((sl) => sl.studentGlb);
-    if (files.some((f) => used.has(f)) || (picked.length && Math.abs(it.duration - picked[0].duration) > 0.05)) continue;
-    picked.push(it);
-    files.forEach((f) => used.add(f));
+function addTogether(items) {
+  const grouped = new Map();
+  for (const it of items) {
+    if (!grouped.has(it.furnitureId)) grouped.set(it.furnitureId, []);
+    grouped.get(it.furnitureId).push(it);
   }
-  if (picked.length < 2) continue;
-  // the furniture's own motion: prefer a group that animates it (not just its Idle clip)
-  const moving = picked.find((it) => it.furnitureTracks.some((t) => t.segments.some((g) => !/_Idle$/i.test(g.clip)))) ?? picked[0];
-  cafeData.interactions.push({
-    id: `${fid}__Together`, furnitureId: fid, furnitureGlb: picked[0].furnitureGlb,
-    duration: Math.max(...picked.map((it) => it.duration)), loop: true, multiStudent: true,
-    furnitureTracks: moving.furnitureTracks, studentSlots: picked.flatMap((it) => it.studentSlots),
-  });
+  for (const [fid, list] of grouped) {
+    const groups = list.filter((it) => /__(Make|Required|Add)Track_/.test(it.id))
+      .sort((a, b) => b.studentSlots.length - a.studentSlots.length);
+    const picked = [], used = new Set();
+    for (const it of groups) {
+      const files = it.studentSlots.map((sl) => sl.studentGlb);
+      if (files.some((f) => used.has(f)) || (picked.length && Math.abs(it.duration - picked[0].duration) > 0.05)) continue;
+      picked.push(it);
+      files.forEach((f) => used.add(f));
+    }
+    if (picked.length < 2) continue;
+    // the furniture's own motion: prefer a group that animates it (not just its Idle clip)
+    const moving = picked.find((it) => it.furnitureTracks.some((t) => t.segments.some((g) => !/_Idle$/i.test(g.clip)))) ?? picked[0];
+    items.push({
+      id: `${fid}__Together`, furnitureId: fid, furnitureGlb: picked[0].furnitureGlb,
+      duration: Math.max(...picked.map((it) => it.duration)), loop: true, multiStudent: true,
+      furnitureTracks: moving.furnitureTracks, studentSlots: picked.flatMap((it) => it.studentSlots),
+    });
+  }
 }
 // Victory interactions (CharacterVictoryInteractionExcel): students in neighbouring lineup slots play
 // paired Victory_Start/End_Interaction clips from their own models. Start plays once, then End loops.
@@ -4340,7 +4372,6 @@ const VICTORY_STAGE = {
   1: stageSlot(-1.0, 0.0, 160), 2: stageSlot(-0.37, 0.41, 175), 3: stageSlot(0.37, 0.41, 185),
   4: stageSlot(1.0, 0.0, 200), 5: stageSlot(-0.37, 0.41, 175), 6: stageSlot(0.37, 0.41, 185),
 };
-const victoryData = await fetch("./victory-interactions.json").then((r) => (r.ok ? r.json() : [])).catch(() => []);
 for (const g of victoryData) {
   const total = Math.max(...g.slots.map((sl) => sl.startDur)) + 2 * Math.max(...g.slots.map((sl) => sl.endDur));
   const studentSlots = g.slots.map((sl) => {
@@ -4352,13 +4383,12 @@ for (const g of victoryData) {
     const anchor = slot ? { position: slot.position, yaw: slot.yaw } : { position: sl.offset ?? [0, 0, 0] };
     return { trackName: String(sl.position), studentGlb: sl.file, segments, events: [], anchor };
   });
-  (cafeData ?? (cafeData = { interactions: [] })).interactions.push({ id: g.id, kind: "victory", variant: g.variant ?? null, furnitureId: null, furnitureGlb: null,
+  cafeData.interactions.push({ id: g.id, kind: "victory", variant: g.variant ?? null, furnitureId: null, furnitureGlb: null,
     furnitureTracks: [], duration: total, loop: true, multiStudent: true, studentSlots });
 }
 // Field interactions (field-interactions.json): story-map props (Seia's gym ball, Hina (Pajama)'s bed, ...)
 // whose clips are named after the student clip they go with. Both are authored around the same origin.
 // Each entry is a list of steps played in order (Start, the Ing part repeated, End), then looped.
-const fieldData = await fetch("./field-interactions.json").then((r) => (r.ok ? r.json() : [])).catch(() => []);
 for (const g of fieldData) {
   const studentSegs = g.students.map(() => []), furnSegs = [];
   let t = 0;
@@ -4368,62 +4398,62 @@ for (const g of fieldData) {
       if (st.furniture) furnSegs.push({ clip: st.furniture, start: t, duration: st.duration, clipIn: 0, timeScale: 1 });
     }
   }
-  (cafeData ?? (cafeData = { interactions: [] })).interactions.push({ id: g.id, kind: "field", name: g.name, furnitureId: g.furnitureId,
+  cafeData.interactions.push({ id: g.id, kind: "field", name: g.name, furnitureId: g.furnitureId,
     furnitureGlb: g.furnitureGlb, duration: t, loop: true, multiStudent: g.students.length > 1,
     furnitureTracks: furnSegs.length ? [{ segments: furnSegs }] : [],
     studentSlots: g.students.map((file, i) => ({ trackName: String(i), studentGlb: file, segments: studentSegs[i], events: [], anchor: { position: [0, 0, 0] } })) });
 }
 const cafeByFile = new Map();
-for (const it of cafeData?.interactions ?? []) {
-  for (const s of it.studentSlots) {
-    if (!cafeByFile.has(s.studentGlb)) cafeByFile.set(s.studentGlb, []);
-    const list = cafeByFile.get(s.studentGlb);
-    if (!list.includes(it)) list.push(it);
+function indexInteractions() {
+  cafeByFile.clear();
+  modelTags.clear();
+  for (const it of cafeData.interactions) {
+    for (const s of it.studentSlots) {
+      if (!cafeByFile.has(s.studentGlb)) cafeByFile.set(s.studentGlb, []);
+      const list = cafeByFile.get(s.studentGlb);
+      if (!list.includes(it)) list.push(it);
+    }
+  }
+  for (const [file, list] of cafeByFile) {
+    modelTags.set(file, {
+      furniture: list.some((it) => it.kind !== "victory"),
+      victory: list.some((it) => it.kind === "victory"),
+      shared: Math.max(0, ...list.map((it) => it.studentSlots.length).filter((n) => n > 1)), // largest shared group
+    });
   }
 }
-for (const [file, list] of cafeByFile) {
-  modelTags.set(file, {
-    furniture: list.some((it) => it.kind !== "victory"),
-    victory: list.some((it) => it.kind === "victory"),
-    shared: Math.max(0, ...list.map((it) => it.studentSlots.length).filter((n) => n > 1)), // largest shared group
-  });
-}
+indexInteractions();
 const assetUrl = repoUrl;
 async function fetchAsset(path, signal) {
   const key = repoUrl(path);
-  const hit = await cacheGet(key);
-  if (hit) return hit.arrayBuffer();
-  const local = localUrl(path);
-  const tries = [local, ...mirrorList(path).filter((u) => u !== local)];
-  let lastErr = null;
-  for (const target of tries) {
-    if (signal?.aborted) throw new DOMException("已取消", "AbortError");
-    // 单条线路最多等 20 秒：镜像站偶尔连上后不回数据，没有超时的话整个互动会一直卡在「正在加载…」
-    const ctl = new AbortController();
-    const onAbort = () => ctl.abort();
-    signal?.addEventListener("abort", onAbort, { once: true });
-    const timer = setTimeout(() => ctl.abort(), 20000);
-    try {
-      const res = await fetch(target, { signal: ctl.signal });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const blob = await res.blob();
-      if (blob.size < 12) throw new Error("内容不完整");
-      // 镜像站 404 时会回 HTML，别把它当 JSON 缓存下来（只对 .json 检查；.glb 是二进制）
-      if (/\.json$/i.test(path)) {
-        const head = new TextDecoder().decode(await blob.slice(0, 32).arrayBuffer()).trimStart();
-        if (!/^[{[]/.test(head)) throw new Error("不是 JSON");
-      }
-      void cachePut(key, blob);
-      return blob.arrayBuffer();
-    } catch (e) {
-      if (signal?.aborted) throw e;
-      lastErr = e;
-    } finally {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-    }
+  const isJson = path.endsWith(".json");
+  function validate(data) {
+    if (isJson) {
+      const json = JSON.parse(new TextDecoder().decode(data));
+      if (path === "furniture/cafe_interactions.json" && !Array.isArray(json.interactions)) throw new Error("互动清单格式有误");
+    } else if (/\.glb$/i.test(path)) validateGlb(data);
+    return data;
   }
-  throw lastErr ?? new Error(`HTTP ${path}`);
+  const hit = await cacheGet(key);
+  if (hit) {
+    try { return validate(await hit.arrayBuffer()); }
+    catch { await cacheDelete(key); }
+  }
+  checkAbort(signal);
+  const local = localUrl(path);
+  const targets = mirrorList(path).filter(u => u !== local);
+  if (LOOPBACK) targets.unshift(local);
+  let lastErr;
+  for (const url of targets) {
+    if (navigator.onLine === false && url !== local) break;
+    try {
+      const data = validate(await fetchWhole(url, { signal, timeout:isJson ? 3500 : 8000, idle:12000 }));
+      checkAbort(signal);
+      void cachePut(key, new Blob([data], { type:isJson ? "application/json" : "model/gltf-binary" }));
+      return data;
+    } catch (e) { checkAbort(signal); lastErr = e; }
+  }
+  throw lastErr || new Error("资源未缓存，请先联网。");
 }
 
 // ---------- 3D environment ----------
@@ -4439,7 +4469,7 @@ let envToken = 0;
 let roomEnvMap = null;
 function isGlb(f) { return /\.glb$/i.test(f.name) || f.type === "model/gltf-binary"; }
 // every furniture piece the interaction data uses, by display name
-const furnitureEnvs = (() => {
+function buildFurnitureEnvs() {
   const byId = new Map();
   for (const it of cafeData?.interactions ?? []) {
     if (it.furnitureId && it.furnitureGlb && !byId.has(it.furnitureId)) {
@@ -4454,7 +4484,8 @@ const furnitureEnvs = (() => {
     .map((e) => ({ id: e.id, glb: e.file, name: zhEnvName(e), en: e.name ?? e.id, kind: e.kind ?? "", clip: e.clip ?? null }));
   const kinds = ["boss", "npc", "summon"], rank = (e) => (kinds.indexOf(e.kind) + 1 || kinds.length + 1);
   return [...sorted([...byId.values()]), ...sorted(extra).sort((a, b) => rank(a) - rank(b))];
-})();
+}
+let furnitureEnvs = buildFurnitureEnvs();
 // how far the camera must see to take in the whole environment (0: none)
 function envReach() {
   if (!env) return 0;
@@ -4805,7 +4836,8 @@ function syncFurnGrid() {
       const img = document.createElement("img");
       img.loading = "lazy";
       img.alt = "";
-      img.src = `./icons/furniture/${f.id}.webp`;
+      img.crossOrigin = "anonymous";
+      img.src = ICON_ROOT + "furniture/" + encodeURIComponent(f.id) + ".webp";
       img.addEventListener("error", () => { img.remove(); b.classList.add("no-icon"); });
       const name = document.createElement("span");
       name.className = "bg-badge";
@@ -4859,7 +4891,7 @@ $("env-file").addEventListener("change", async (e) => {
 // restore: a linked furniture environment, else the last one picked (uploads need the library loaded)
 envReady = true;
 bgLoaded.then(() => {
-  const linked = new URLSearchParams(location.hash.slice(1)).get("env");
+  const linked = linkParams(location.hash).get("env");
   let key = linked ? `furn:${linked}` : null;
   if (!key) try { key = localStorage.getItem(ENV_PICK_KEY); } catch {}
   syncEnvUi();
@@ -4867,7 +4899,35 @@ bgLoaded.then(() => {
 });
 // Pieces that play a song (Hina (Dress)'s Grand Piano, Saori (Swimsuit)'s DJ table, the idol stage) have two
 // interactions for the same students: the BgmTrack performance and an idle loop between songs.
-const songFurniture = new Set((cafeData?.interactions ?? []).filter((it) => /__BgmTrack_/.test(it.id)).map((it) => it.furnitureId));
+const songFurniture = new Set();
+let interactionStatus = "pending";
+async function loadRemoteInteractions() {
+  interactionStatus = "pending";
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 18000);
+  try {
+    const buf = await fetchAsset("furniture/cafe_interactions.json", ctl.signal);
+    const extras = JSON.parse(new TextDecoder().decode(buf)).interactions;
+    if (!Array.isArray(extras) || extras.some(i => !i || !Array.isArray(i.studentSlots) || !Array.isArray(i.furnitureTracks)))
+      throw new Error("互动清单格式有误");
+    addTogether(extras);
+    cafeData.interactions.unshift(...extras);
+    for (const it of extras) if (/__BgmTrack_/.test(it.id)) songFurniture.add(it.furnitureId);
+    indexInteractions();
+    furnitureEnvs = buildFurnitureEnvs();
+    $("env-furn-grid").replaceChildren();
+    syncEnvUi();
+    if (model && !loadingPair) { syncCafeOptions(); if (previewsOpen()) rebuildPreviews(); }
+    if (["f-furniture", "f-victory", "f-shared"].some(id => $(id).checked)) renderList();
+    let saved;
+    try { saved = localStorage.getItem(ENV_PICK_KEY); } catch {}
+    if (saved?.startsWith("furn:") && !envWanted && !linkParams(location.hash).has("env")) void pickEnv(saved, false);
+    interactionStatus = "ready";
+  } catch (err) {
+    interactionStatus = "failed";
+    console.warn("[cafe] 家具清单未加载，本地动作仍可使用", err);
+  } finally { clearTimeout(timer); }
+}
 function cafeLabel(it, file) {
   let name = it.kind === "victory" ? t("cafe.victoryName", { variant: zhVictoryVariant(it.variant) }) : zhInteractionName(it, furnitureZh, furnitureNames);
   if (/__BgmTrack_/.test(it.id)) name = t("cafe.performance", { name });
@@ -5040,18 +5100,18 @@ function applyFurniture() {
 function propsMode() {
   return $("props").value === "nofurn" ? "all" : $("props").value;
 }
-let cafeToken = 0;
+let cafeToken = 0, cafeCtl = null;
 // Other students in a shared interaction. The slot's own student (donor) always plays the slot's motion;
 // when a different model is picked for the slot, that model is shown and copies the donor's pose (motion swap).
-async function buildOther(it, clipName, slot, anims, entry) {
+async function buildOther(it, clipName, slot, anims, entry, signal) {
   const orig = byFile.get(slot.studentGlb);
   $("loading-text").textContent = t("loading.model", { name: title(orig) });
-  const donor = makePuppet(await parseModel(orig, undefined, null), orig);
+  const donor = makePuppet(await parseModel(orig, signal, null), orig);
   let shown = donor;
   if (entry && entry !== orig) {
     try {
       $("loading-text").textContent = t("loading.model", { name: title(entry) });
-      shown = makePuppet(await parseModel(entry, undefined, null), entry);
+      shown = makePuppet(await parseModel(entry, signal, null), entry);
     } catch (e) { disposePuppet(donor); throw e; }
   }
   const clip = new THREE.AnimationClip(clipName, it.duration,
@@ -5132,7 +5192,7 @@ function syncCafeWith() {
     chip.title = t("cafe.changePartTitle", { name: title(o.orig) });
     const img = document.createElement("img");
     img.alt = "";
-    if (iconUrl(o.entry)) img.src = iconUrl(o.entry);
+    setIcon(img, o.entry);
     const text = document.createElement("span");
     text.className = "chip-text";
     const small = document.createElement("small");
@@ -5191,12 +5251,16 @@ function syncCafeWith() {
 async function setParticipant(i, entry) {
   if (!cafe || !entry) return;
   const c = cafe, o = c.others[i];
-  if (o.entry === entry || !canPair(o.orig, entry)) return;
+  if (!o || o.entry === entry || !canPair(o.orig, entry)) return;
+  const token = ++cafeToken;
+  cafeCtl?.abort();
+  cafeCtl = new AbortController();
+  const signal = cafeCtl.signal;
   $("bar-fill").style.width = "0";
   show("loading");
   try {
-    const n = await buildOther(c.it, c.clipName, o.slot, o.anims, entry);
-    if (cafe !== c) { disposeOther(n); return; }
+    const n = await buildOther(c.it, c.clipName, o.slot, o.anims, entry, signal);
+    if (cafe !== c || token !== cafeToken || signal.aborted) { disposeOther(n); return; }
     Object.assign(n, { halo: o.halo, headgear: o.headgear, props: o.props, open: o.open });
     disposeOther(o);
     c.others[i] = n;
@@ -5206,9 +5270,8 @@ async function setParticipant(i, entry) {
     updateHash();
     show(null);
   } catch (e) {
-    console.error(e);
-    $("error").textContent = t("error.loadNamed", { name: title(entry), err: e.message });
-    show("error");
+    if (signal.aborted || token !== cafeToken || cafe !== c) return;
+    failLoad(t("error.loadNamed", { name: title(entry), err: e.message }), () => setParticipant(i, entry));
   }
   syncCafeWith();
 }
@@ -5237,10 +5300,14 @@ function clearCafe() {
 }
 async function loadCafe(id, picks = new Map()) {
   const token = ++cafeToken;
-  const it = cafeData?.interactions.find((x) => x.id === id);
+  cafeCtl?.abort();
+  cafeCtl = new AbortController();
+  const signal = cafeCtl.signal;
+  const it = cafeData.interactions.find(x => x.id === id);
   if (!it || !model) {
     if (clearCafe() && model) setClips();
     syncCafeOptions();
+    if (!loadingPair) show(model ? null : "empty");
     updateHash();
     return;
   }
@@ -5248,7 +5315,7 @@ async function loadCafe(id, picks = new Map()) {
   // whose pose (and mouth timing) is then copied onto the model as usual
   const host = driver(), file = host.entry.file;
   const mainSlot = it.studentSlots.find((s) => s.studentGlb === file);
-  if (!mainSlot) return;
+  if (!mainSlot) { if (!loadingPair) show(null); updateHash(); return; }
   $("bar-fill").style.width = "0";
   show("loading");
   let furn = null;
@@ -5257,19 +5324,19 @@ async function loadCafe(id, picks = new Map()) {
     const motions = async (slot) => {
       if (!slot.motionGlb) return null; // victory: the student's own clips
       $("loading-text").textContent = t("loading.model", { name: slot.motionGlb.split("/").pop() });
-      return (await new GLTFLoader().parseAsync(await fetchAsset(slot.motionGlb), "")).animations;
+      return (await new GLTFLoader().parseAsync(await fetchAsset(slot.motionGlb, signal), "")).animations;
     };
     const mainAnims = (await motions(mainSlot)) ?? [...host.clips];
     if (it.furnitureGlb) {
       $("loading-text").textContent = t("loading.model", { name: zhInteractionName(it, furnitureZh, furnitureNames) || it.furnitureId });
-      furn = furniturePuppet(await new GLTFLoader().parseAsync(await fetchAsset(it.furnitureGlb), ""), it.furnitureId);
+      furn = furniturePuppet(await new GLTFLoader().parseAsync(await fetchAsset(it.furnitureGlb, signal), ""), it.furnitureId);
     }
     const clipName = cafeClipLabel(it, file);
     for (const slot of it.studentSlots) {
       if (slot === mainSlot) continue;
       if (!byFile.get(slot.studentGlb)) { console.warn(`[cafe] no model for ${slot.studentGlb}`); continue; }
       const pick = picks.get(slot.trackName);
-      others.push(await buildOther(it, clipName, slot, await motions(slot), canPair(byFile.get(slot.studentGlb), pick) ? pick : undefined));
+      others.push(await buildOther(it, clipName, slot, await motions(slot), canPair(byFile.get(slot.studentGlb), pick) ? pick : undefined, signal));
     }
     if (token !== cafeToken || driver() !== host) throw Object.assign(new Error("superseded"), { name: "AbortError" });
 
@@ -5294,6 +5361,7 @@ async function loadCafe(id, picks = new Map()) {
     applyFurniture();
     applyLook();
     fillAnimOptions();
+    cafeCtl = null;
     playClip(clipName);
     const reframe = !framedOnce || !$("keep-cam").checked; // like switching students: Keep camera leaves the view alone
     framedOnce = true;
@@ -5307,12 +5375,10 @@ async function loadCafe(id, picks = new Map()) {
     syncCafeOptions();
     show(null);
   } catch (e) {
-    if (furn) disposePuppet(furn);
-    others.forEach(disposeOther);
-    if (token !== cafeToken || e.name === "AbortError") return;
-    console.error(e);
-    $("error").textContent = t("error.loadInteraction", { err: e.message });
-    show("error");
+    if (cafe?.others === others) { clearCafe(); setClips(); }
+    else { if (furn) disposePuppet(furn); others.forEach(disposeOther); }
+    if (signal.aborted || token !== cafeToken || driver() !== host) return;
+    failLoad(t("error.loadInteraction", { err: e.message }), () => loadCafe(id, picks));
   }
 }
 function stepCafe(dt) {
@@ -5803,9 +5869,10 @@ function perfFrame(now, mainMs, previewsMs) {
 // ---------- render loop ----------
 const clock = new THREE.Clock();
 let uiTick = 0;
+document.addEventListener("visibilitychange", () => { clock.getDelta(); });
 renderer.setAnimationLoop(() => {
-  if (exporting) return;
-  const dt = clock.getDelta();
+  if (exporting || document.hidden || renderer.getContext().isContextLost()) return;
+  const dt = Math.min(clock.getDelta(), 0.15);
   const t0 = performance.now();
   if (model) {
     if (playing && !scrubbing) step(dt * Number($("speed").value));
@@ -5824,7 +5891,7 @@ renderer.setAnimationLoop(() => {
   // the main view: the stage left of the previews panel (all of it when the panel is closed); on narrow screens an
   // open panel covers the stage, so the main view isn't drawn under it
   if (!(previewsOpen() && narrowStage())) {
-    const { w, h } = mainSize();
+    const { w, h } = viewSize;
     renderer.setScissorTest(true);
     renderer.setViewport(0, 0, w, h);
     renderer.setScissor(0, 0, w, h);
@@ -5858,30 +5925,18 @@ onLangChange(() => {
   }
 });
 
-// 不用顶层 await：旧内核（微信/QQ 内置浏览器、老版 WebView）遇到模块里的顶层 await 会直接
-// SyntaxError，整页白屏。改成普通 promise 链，失败时也照样把界面撑起来。
-refreshCacheState()
-  .catch((err) => console.warn("缓存状态读取失败：", err))
-  .then(() => {
-    try {
-      fromHash();
-    } catch (err) {
-      console.warn("初始模型加载失败：", err);
-    }
-  })
-  .catch(() => {})
-  .finally(() => {
-    window.__baBooted = true;
-    const warn = document.getElementById("boot-warn");
-    if (warn) warn.hidden = true;
-  });
-
-
-
-
-
-
-
+// Paint the catalog and start resolving the current URL before optional metadata
+// or origin storage estimates settle. Reconnects may refresh the optional data.
+renderList();
+void refreshCacheState().catch(e => console.warn("[cache]", e));
+interactionsReady = loadRemoteInteractions();
+addEventListener("online", () => {
+  if (interactionStatus === "failed") interactionsReady = loadRemoteInteractions();
+});
+addEventListener("hashchange", followLink);
+followLink();
+window.__baBooted = true;
+$("boot-warn").hidden = true;
 
 // ---------- 预下载常用学生 ----------
 // 常见角色（罗马音 base 名），只取默认形态，命中不到就跳过，不硬凑。
@@ -5891,7 +5946,7 @@ const POPULAR_LIMIT = 10;
 function popularList() {
   const out = [];
   for (const base of POPULAR) {
-    const list = models.filter((m) => m.base === base);
+    const list = models.filter(m => !m.localFile && m.base === base);
     if (!list.length) continue;
     const pick = list.find((m) => !m.variant) ?? list[0];
     if (!out.includes(pick)) out.push(pick);
@@ -5927,7 +5982,7 @@ if (prefetchBtn) {
           if (i >= total) return;
           const m = todo[i];
           try {
-            await download(m, null);
+            await download(m, null, undefined, true);
             done++;
           } catch (e) {
             console.warn("预下载失败：", m.name, e);
@@ -5954,10 +6009,14 @@ if (prefetchBtn) {
 // 「离线保存」再把 vendor、全部图标抓全，并标记「离线可用」。
 const OFFLINE_FLAG = "ba-offline-ready";
 const BUILD_ID = new URL(import.meta.url).searchParams.get("v") || "";
+function resetOfflineMark() {
+  try { localStorage.removeItem(OFFLINE_FLAG); } catch {}
+  if ($("offline-save")) $("offline-save").textContent = t("offline.button");
+}
 const swReady = (async () => {
   if (!("serviceWorker" in navigator)) return null;
   try {
-    return await navigator.serviceWorker.register("./sw.js" + (BUILD_ID ? `?v=${BUILD_ID}` : ""), { scope: "./" });
+    return await navigator.serviceWorker.register("./sw.js" + (BUILD_ID ? "?v=" + BUILD_ID : ""), { scope: "./", type:"module", updateViaCache:"none" });
   } catch (e) {
     console.warn("离线功能不可用（Service Worker 注册失败）：", e);
     return null;
@@ -5968,46 +6027,57 @@ const offlineBtn = $("offline-save");
 if (offlineBtn) {
   const label = offlineBtn.textContent;
   const setLabel = (text) => { offlineBtn.textContent = text; };
-  const restore = () => setLabel(t("offline.ready") === "offline.ready" ? label : t("offline.ready"));
+  let labelTimer;
+  function later(text, delay) {
+    clearTimeout(labelTimer);
+    labelTimer = setTimeout(() => {
+      if (text !== t("offline.ready")) return setLabel(text);
+      try { if (localStorage.getItem(OFFLINE_FLAG) === BUILD_ID) setLabel(text); } catch { setLabel(label); }
+    }, delay);
+  }
   let marked = false;
   try { marked = !!BUILD_ID && localStorage.getItem(OFFLINE_FLAG) === BUILD_ID; } catch {}
   if (marked) setLabel(t("offline.ready"));
 
   offlineBtn.addEventListener("click", async () => {
     if (offlineBtn.disabled) return;
-    const reg = await swReady;
-    if (!reg) { setLabel(t("offline.unsupported")); setTimeout(() => setLabel(offlineBtn.dataset.base || label), 4000); return; }
-    let sw = reg.active || reg.waiting || reg.installing;
-    if (!sw) {
-      try { await navigator.serviceWorker.ready; } catch {}
-      sw = reg.active;
-    }
-    if (!sw) { setLabel(t("offline.unsupported")); setTimeout(() => setLabel(label), 4000); return; }
-    // 新 SW 还在安装/等待时先等它激活，避免把 cache-all 发给旧版本 SW（旧版会把已缓存图标再拉一遍）
-    if (sw.state !== "activated") {
-      sw = await new Promise((resolve) => {
-        const timer = setTimeout(() => resolve(reg.active || null), 30000);
-        const check = () => {
-          if (sw.state === "activated") { clearTimeout(timer); resolve(sw); }
-          else if (sw.state === "redundant") { clearTimeout(timer); resolve(reg.active || null); }
-        };
-        sw.addEventListener("statechange", check);
-        check();
-      });
-    }
-    if (!sw) { setLabel(t("offline.unsupported")); setTimeout(() => setLabel(label), 4000); return; }
+    clearTimeout(labelTimer);
     offlineBtn.disabled = true;
     try {
+      const reg = await swReady;
+      if (!reg) { setLabel(t("offline.unsupported")); later(label, 4000); return; }
+      let sw = reg.installing || reg.waiting || reg.active;
+      if (!sw) {
+        try { await Promise.race([navigator.serviceWorker.ready, new Promise(r => setTimeout(r, 12000))]); } catch {}
+        sw = reg.active;
+      }
+      if (!sw) { setLabel(t("offline.unsupported")); later(label, 4000); return; }
+      // 新 SW 还在安装/等待时先等它激活，避免把 cache-all 发给旧版本 SW（旧版会把已缓存图标再拉一遍）
+      if (sw.state !== "activated") {
+        const candidate = sw;
+      sw = await new Promise((resolve) => {
+          const finish = value => { clearTimeout(timer); candidate.removeEventListener("statechange", check); resolve(value); };
+        const timer = setTimeout(() => finish(null), 30000);
+          const check = () => {
+            if (candidate.state === "activated") finish(candidate);
+            else if (candidate.state === "redundant") finish(null);
+          };
+          candidate.addEventListener("statechange", check);
+          check();
+        });
+      }
+      if (!sw) { setLabel(t("offline.unsupported")); later(label, 4000); return; }
       // ① 外壳 + vendor + 全部图标（SW 里并发抓，已有的会跳过）
       const res = await new Promise((resolve) => {
         const channel = new MessageChannel();
         let idle = null;
-        const arm = () => { clearTimeout(idle); idle = setTimeout(() => resolve({ failed: 1 }), 30000); };
+        const done = result => { clearTimeout(idle); channel.port1.close(); resolve(result); };
+        const arm = () => { clearTimeout(idle); idle = setTimeout(() => done({ failed: 1 }), 30000); };
         arm();
         channel.port1.onmessage = ({ data }) => {
           if (!data) return;
           if (data.type === "progress") { arm(); setLabel(t("offline.doing", { done: data.done, total: data.total })); }
-          else if (data.type === "done") { clearTimeout(idle); resolve(data); }
+          else if (data.type === "done") done(data);
         };
         sw.postMessage({ type: "cache-all" }, [channel.port2]);
       });
@@ -6025,8 +6095,7 @@ if (offlineBtn) {
             if (i >= total) return;
             const m = todo[i];
             try {
-              const buf = await download(m, null);
-              await cachePut(modelUrl(m), new Blob([buf], { type: "model/gltf-binary" }));
+              await download(m, null, undefined, true);
             } catch (e) {
               failedModels++;
               console.warn("离线保存常用学生失败：", m.name, e);
@@ -6041,13 +6110,14 @@ if (offlineBtn) {
       }
       const failed = (res.failed || 0) + failedModels;
       if (failed) {
+        resetOfflineMark();
         setLabel(t("offline.failed", { failed }));
-        setTimeout(() => setLabel(label), 6000);
+        later(label, 6000);
         return;
       }
       setLabel(t("offline.done"));
       try { localStorage.setItem(OFFLINE_FLAG, BUILD_ID); } catch {}
-      setTimeout(() => setLabel(t("offline.ready")), 4000);
+      later(t("offline.ready"), 4000);
     } catch (e) {
       console.warn("离线保存失败：", e);
       setLabel(label);
@@ -6076,11 +6146,11 @@ let voiceCat = "all";
 let voiceCachePromise = null;
 let voiceAudioObjUrl = null;
 let voiceBusy = false;
-let voiceFallbackTimer = 0;
+let voiceFallbackTimer = 0, voiceRevision = 0;
 
 function voiceProxyBase() {
   const h = location.hostname;
-  if (h === "localhost" || h === "127.0.0.1" || h === "[::1]" || h.endsWith(".pages.dev")) return "";
+  if (h.endsWith(".pages.dev")) return "";
   return "https://ba-motion-swap.pages.dev";
 }
 const voiceUrl = (rel) => VOICE_PREFIX + rel;
@@ -6103,7 +6173,7 @@ async function refreshVoiceCachedSet() {
 function loadVoicesManifest() {
   if (voicesManifest) return Promise.resolve(voicesManifest);
   if (!voicesManifestPromise) {
-    voicesManifestPromise = fetch("./voices.json?v=mxmy4hd2at")
+    voicesManifestPromise = fetch("./voices.json?v=mxmycxipgv")
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`voices.json ${r.status}`))))
       .then((j) => (voicesManifest = j?.models ?? j ?? {}))
       .catch((e) => { voicesManifestError = true; console.warn("语音清单加载失败：", e); return (voicesManifest = {}); });
@@ -6112,7 +6182,7 @@ function loadVoicesManifest() {
 }
 function loadVoiceData(id) {
   if (voiceDataCache.has(id)) return Promise.resolve(voiceDataCache.get(id));
-  const url = `./voices/${id}.json?v=mxmy4hd2at`;
+  const url = DATA_ROOT + "voices/" + encodeURIComponent(id) + ".json";
   const cacheKey = new URL(`./voices/${id}.json`, location.href).href;
   return (async () => {
     let data = null;
@@ -6153,6 +6223,7 @@ function voiceAllUrls(data) {
 }
 
 function stopVoiceAudio() {
+  ++voiceRevision;
   clearTimeout(voiceFallbackTimer);
   const audio = $("voice-audio");
   if (audio) {
@@ -6171,6 +6242,7 @@ async function toggleVoicePlay(row, btn, url) {
   if (!audio) return;
   if (row.classList.contains("is-playing")) { stopVoiceAudio(); return; }
   stopVoiceAudio();
+  const revision = voiceRevision;
   row.classList.add("is-playing");
   let src = url;
   const c = await openVoiceCache();
@@ -6179,12 +6251,14 @@ async function toggleVoicePlay(row, btn, url) {
       const hit = await c.match(url);
       if (hit) {
         const blob = await hit.blob();
+        if (revision !== voiceRevision) return;
         voiceAudioObjUrl = URL.createObjectURL(blob);
         src = voiceAudioObjUrl;
       }
     } catch {}
   }
-  audio.onended = () => row.classList.remove("is-playing");
+  if (revision !== voiceRevision || !row.isConnected) return;
+  audio.onended = () => { clearTimeout(voiceFallbackTimer); row.classList.remove("is-playing"); };
   audio.onerror = () => {
     // 直连原站失败（被拦/跨域）就退回代理；代理也放不了就停下
     if (audio.dataset.proxied !== "1" && src === url) {
@@ -6201,7 +6275,7 @@ async function toggleVoicePlay(row, btn, url) {
   if (src === url && voiceProxyBase() !== "") {
     clearTimeout(voiceFallbackTimer);
     voiceFallbackTimer = setTimeout(() => {
-      if (audio.readyState < 2 && audio.dataset.proxied !== "1") {
+      if (revision === voiceRevision && audio.readyState < 2 && audio.dataset.proxied !== "1") {
         audio.dataset.proxied = "1";
         audio.src = voiceProxyUrl(url);
         audio.play().catch(() => row.classList.remove("is-playing"));

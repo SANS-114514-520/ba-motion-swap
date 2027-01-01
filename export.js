@@ -3,7 +3,7 @@
 
 import { t, onLangChange } from "./i18n.js";
 
-const GIFENC = "https://cdn.jsdelivr.net/npm/gifenc@1.0.3/+esm";
+const GIFENC = "./vendor/gifenc.esm.js";
 const STORE_KEY = "ba-viewer-export";
 
 // 手机 / 平板上导出走保守上限：屏幕小、内存紧，3840px 的 APNG 只会把标签页拖死。
@@ -86,6 +86,8 @@ export async function openExport(bridge) {
   renderer = bridge;
   dialog = document.getElementById("export-dialog");
   settings = loadSettings();
+  if (abortCtl) return;
+  if (!FORMATS.some(f => f.id === settings.format)) settings.format = "png";
   caps = await detectCaps();
   lastInfo = renderer.info();
   if (!lastInfo.ready) return;
@@ -212,7 +214,7 @@ function readForm() {
   if (fd.has("start")) {
     const d = lastInfo.duration;
     range.start = clamp(Number(fd.get("start")) || 0, 0, d);
-    range.end = clamp(Number(fd.get("end")) || d, 0, d);
+    range.end = clamp(fd.get("end") === "" ? d : Number(fd.get("end")), 0, d);
   }
   saveSettings(s);
   return s;
@@ -320,30 +322,34 @@ const aborted = (signal) => { if (signal.aborted) throw new DOMException("Cancel
 async function run(mode) {
   const s = readForm();
   const fmt = FORMATS.find((x) => x.id === s.format);
-  const { w, h } = outputSize(s, fmt);
+  if (abortCtl || (fmt.anim && range.end <= range.start)) return;
+  let w, h;
   const transparent = s.transparent && alphaSupport(fmt.id, caps);
   abortCtl = new AbortController();
   const signal = abortCtl.signal;
   showProgress(t("export.preparing"));
-  await nextFrame();
-  const fitTimes = fmt.anim ? frameTimes(s) : [lastInfo.time];
-  renderer.begin({
-    width: w, height: h, transparent, shadow: s.shadow,
-    fit: s.framing === "fit", crop: s.aspect === "model" && (s.crop === "view" ? "view" : "model"), padding: s.padding / 100, times: fitTimes,
-  });
   let blob = null;
+  let copied = false;
   try {
+    await nextFrame();
+    aborted(signal);
+    ({ w, h } = outputSize(s, fmt));
+    const fitTimes = fmt.anim ? frameTimes(s) : [lastInfo.time];
+    renderer.begin({
+      width:w, height:h, transparent, shadow:s.shadow,
+      fit:s.framing === "fit", crop:s.aspect === "model" && (s.crop === "view" ? "view" : "model"),
+      padding:s.padding / 100, times:fitTimes,
+    });
     if (fmt.id === "png") {
       setProgress(0.5, t("export.rendering"));
       blob = await rgbaToBlob(renderer.frame(lastInfo.time), w, h, "image/png");
     } else {
-      const times = frameTimes(s);
+      const times = fitTimes;
       const encode = { apng: encodeAPNG, gif: encodeGIF, webp: encodeWebP, webm: encodeWebM }[fmt.id];
       blob = await encode({ times, w, h, s, transparent, signal });
     }
+    aborted(signal);
   } catch (e) {
-    renderer.end();
-    abortCtl = null;
     if (e.name === "AbortError") { renderForm(); return; }
     console.error(e);
     dialog.innerHTML = `<div class="export-progress"><h2 id="export-title">${esc(t("export.failed"))}</h2>
@@ -351,12 +357,13 @@ async function run(mode) {
       <footer class="export-actions"><button type="button" class="btn" data-act="back">${esc(t("export.back"))}</button></footer></div>`;
     dialog.querySelector('[data-act="back"]').addEventListener("click", renderForm);
     return;
+  } finally {
+    try { renderer.end(); } finally { abortCtl = null; }
   }
-  renderer.end();
-  abortCtl = null;
   if (mode === "copy") {
     try {
       await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+      copied = true;
       setProgress(1, t("export.copiedMsg"));
     } catch (e) {
       setProgress(1, t("export.copyFailed", { err: e.message }));
@@ -369,7 +376,8 @@ async function run(mode) {
   actions.innerHTML = `<button type="button" class="btn subtle" data-act="again">${esc(t("export.again"))}</button><button type="button" class="btn" data-act="done">${esc(t("export.done"))}</button>`;
   actions.querySelector('[data-act="again"]').addEventListener("click", renderForm);
   actions.querySelector('[data-act="done"]').addEventListener("click", () => dialog.close());
-  dialog.querySelector("#export-title").textContent = mode === "copy" ? t("export.copiedTitle") : t("export.exportedTitle");
+  dialog.querySelector("#export-title").textContent = mode === "copy"
+    ? (copied ? t("export.copiedTitle") : t("export.failed")) : t("export.exportedTitle");
 }
 
 const fmtSize = (b) => (b > 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`);
@@ -386,19 +394,24 @@ function download(blob, name) {
 let scratch = null;
 function rgbaToBlob(px, w, h, type, quality) {
   scratch ??= document.createElement("canvas");
-  scratch.width = w;
-  scratch.height = h;
+  if (scratch.width !== w) scratch.width = w;
+  if (scratch.height !== h) scratch.height = h;
   scratch.getContext("2d").putImageData(new ImageData(px, w, h), 0, 0);
   return new Promise((res, rej) => scratch.toBlob((b) => (b ? res(b) : rej(new Error(`无法编码 ${type}。`))), type, quality));
 }
 
 // render every frame, reporting progress; calls onFrame(rgba, index)
 async function renderFrames(times, signal, onFrame, from = 0, share = 1, labelKey = "export.renderingFrame") {
+  let lastYield = performance.now();
   for (let i = 0; i < times.length; i++) {
     aborted(signal);
     await onFrame(renderer.frame(times[i]), i);
     setProgress(from + (share * (i + 1)) / times.length, t(labelKey, { i: i + 1, n: times.length }));
-    await nextFrame();
+    if (performance.now() - lastYield >= MIN_YIELD_MS || i === times.length - 1) {
+      await nextFrame();
+      lastYield = performance.now();
+    }
+    aborted(signal);
   }
 }
 
@@ -450,7 +463,7 @@ async function encodeAPNG({ times, w, h, s, signal }) {
   parts.push(pngChunk("IHDR", concat([u32be(w), u32be(h), new Uint8Array([8, 6, 0, 0, 0])])));
   parts.push(pngChunk("acTL", concat([u32be(times.length), u32be(0)])));
   // deflate 交给浏览器的压缩线程；默认最多同时压 3 帧，渲染和压缩就能重叠起来
-  const LIMIT = Math.max(1, Math.min(4, Number(globalThis.__apngInflight) || 3));
+  const LIMIT = IS_MOBILE ? 1 : Math.max(1, Math.min(4, Number(globalThis.__apngInflight) || 3));
   const inflight = new Set();
   const compressed = new Array(times.length);
   const start = (px) => {
@@ -458,11 +471,18 @@ async function encodeAPNG({ times, w, h, s, signal }) {
     inflight.add(job);
     return job;
   };
-  await renderFrames(times, signal, async (px, i) => {
-    compressed[i] = start(px);
-    while (inflight.size >= LIMIT) await Promise.race(inflight);
-  });
-  const data = await Promise.all(compressed);
+  let data;
+  try {
+    await renderFrames(times, signal, async (px, i) => {
+      compressed[i] = start(px);
+      // A rejected job must remain observed even if the user cancels mid-frame.
+      compressed[i].catch(() => {});
+      while (inflight.size >= LIMIT) await Promise.race(inflight);
+    });
+    data = await Promise.all(compressed);
+  } finally {
+    await Promise.allSettled([...inflight]);
+  }
   let seq = 0;
   for (let i = 0; i < data.length; i++) {
     parts.push(pngChunk("fcTL", concat([
@@ -554,14 +574,15 @@ async function encodeGIF({ times, w, h, s, transparent, signal }) {
   const picks = [...new Set(Array.from({ length: count }, (_, k) =>
     Math.round((k * (times.length - 1)) / Math.max(1, count - 1))))];
   const stride = Math.max(1, Math.round(Math.sqrt((w * h * picks.length) / 400000))); // ~400k sample pixels
-  const samples = [];
+  const samples = new Uint8Array(Math.ceil(w / stride) * Math.ceil(h / stride) * picks.length * 4);
+  let offset = 0;
   await renderFrames(picks.map((i) => times[i]), signal, (px) => {
     for (let y = 0; y < h; y += stride) for (let x = 0; x < w; x += stride) {
       const i = (y * w + x) * 4;
-      samples.push(px[i], px[i + 1], px[i + 2], px[i + 3]);
+      samples[offset++] = px[i]; samples[offset++] = px[i + 1]; samples[offset++] = px[i + 2]; samples[offset++] = px[i + 3];
     }
   }, 0, 0.15, "export.buildingPalette");
-  const palette = quantize(new Uint8Array(samples), s.colors, { format, oneBitAlpha: transparent, clearAlpha: transparent });
+  const palette = quantize(samples, s.colors, { format, oneBitAlpha: transparent, clearAlpha: transparent });
   const transparentIndex = transparent ? Math.max(0, palette.findIndex((c) => c[3] === 0)) : 0;
   const unit = 100 / s.fps; // in 1/100 s
   const mapFrame = paletteMapper(palette, w * h, transparent, transparentIndex);

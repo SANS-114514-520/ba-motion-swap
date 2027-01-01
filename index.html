@@ -6,7 +6,7 @@
 <title>蔚蓝档案动作互换 · Blue Archive Motion Swap</title>
 <meta name="description" content="蔚蓝档案动作互换（Blue Archive Motion Swap）：在浏览器里浏览蔚蓝档案的学生模型、动作与家具互动。">
 <script>try { const t = localStorage.getItem("ba-viewer-theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch {}</script>
-<link rel="stylesheet" href="./style.css">
+<link rel="stylesheet" href="./style.css?v=mxmycxipgv">
 <link rel="modulepreload" href="./vendor/three.module.min.js" crossorigin>
   <link rel="preload" href="./models.json" as="fetch" crossorigin>
 </head>
@@ -82,6 +82,11 @@
       <button id="filter-clear" class="btn subtle small" data-i18n="filter.clear">Clear filters</button>
     </div>
     <ul id="list" role="listbox" aria-label="学生"><li class="loading-row">正在加载模型清单…</li></ul>
+    <div class="local-tools">
+      <input id="local-glb" type="file" accept=".glb,model/gltf-binary" multiple hidden>
+      <button type="button" id="import-glb" class="btn subtle small" title="导入自有的 GLB 2.0 模型，仅在当前页面使用" data-i18n-title="local.importTitle" data-i18n="local.importBtn">导入 GLB</button>
+      <label class="check" title="切换后会刷新页面，本地导入的文件需重新选择" data-i18n-title="local.liteTitle"><input id="lite-toggle" type="checkbox"><span data-i18n="local.lite">省显存</span></label>
+    </div>
     <footer class="side-foot">
       <div id="storage">—</div>
       <div class="foot-actions">
@@ -102,10 +107,12 @@
       <p class="muted repo-note" data-i18n-repo>View the source code or report an issue on <a href="https://github.com/kotonbu/ba-motion-swap" target="_blank" rel="noopener">GitHub</a>.</p>
     </div>
     <div id="loading" class="overlay hidden">
-      <p id="loading-text" data-i18n="loading.default">Downloading…</p>
+      <p id="loading-text" role="status" data-i18n="loading.default">下载中…</p>
       <div class="bar"><div id="bar-fill"></div></div>
+      <button id="cancel-load" type="button" class="btn subtle small" hidden data-i18n="loading.cancel">取消加载</button>
     </div>
     <div id="error" class="overlay hidden" role="alert"></div>
+    <div id="notice" role="status" hidden></div>
 
     <aside id="bg-panel" class="mx-panel bg-panel hidden" data-i18n-aria="bg.panelAria" aria-label="Background settings">
       <header class="mx-head">
@@ -359,6 +366,7 @@
           </label>
         <button id="lab-btn" class="btn subtle small" title="实验区：输入密码后可试用光环与枪械互换">实验区</button>
         <button id="reset-cam" class="btn subtle small" data-i18n="controls.resetCam" data-i18n-title="controls.resetCamTitle" title="Reset camera (R) · face close-up (F)">Reset camera</button>
+        <button id="share-link" type="button" class="btn small subtle" title="复制当前模型、动作和互动的分享链接" data-i18n-title="share.title" data-i18n="share.copy">复制链接</button>
         <button id="export-btn" class="btn small" data-i18n="controls.export" data-i18n-title="controls.exportTitle" title="Export (E)">Export…</button>
       </div>
     </section>
@@ -439,8 +447,18 @@
     var compatOk = true;
     // 留一手：把最早的脚本错误记下来，现场排查白屏时 window.__bootErr 直接能看。
     window.addEventListener("error", function (e) {
-      window.__bootErr = (e.message || "error") + " | " + (e.filename || "") + ":" + (e.lineno || 0);
+      if (!e.message && (!e.target || e.target.tagName !== "SCRIPT")) return;
+      window.__bootErr = (e.message || "脚本加载失败") + " | " + (e.filename || "") + ":" + (e.lineno || 0);
+      if (!window.__baBooted) showWarn();
     }, true);
+    window.addEventListener("unhandledrejection", function () { if (!window.__baBooted) showWarn(); });
+    if (location.protocol === "file:") {
+      var warning = document.getElementById("boot-warn");
+      warning.querySelector("strong").textContent = "请通过本地服务打开";
+      warning.querySelector("p").textContent = "先完整解压，再双击上一级目录的 Start.cmd。直接打开 index.html 无法读取程序模块。";
+      warning.querySelectorAll("p")[1].textContent = "其他系统可按 README.txt 的说明启动静态服务。";
+      showWarn();
+    }
     try { new Function("var a = {}; return a?.b;"); } catch (e) { compatOk = false; }
     try { new Function("var a = null; return a ?? 1;"); } catch (e) { compatOk = false; }
     try { new Function('try { } catch { }'); } catch (e) { compatOk = false; }
@@ -469,6 +487,6 @@
     }, 15000);
   })();
 </script>
-<script type="module" src="./app.js?v=mxmy4hd2at"></script>
+<script type="module" src="./app.js?v=mxmycxipgv"></script>
 </body>
 </html>
