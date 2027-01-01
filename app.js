@@ -4,7 +4,7 @@ import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "./vendor/addons/environments/RoomEnvironment.js";
-import { zhClip, zhInteractionName, zhVictoryVariant, zhEnvName } from "./labels-zh.js?v=mxmycxipgv";
+import { zhClip, zhInteractionName, zhVictoryVariant, zhEnvName } from "./labels-zh.js?v=mxmyd6gxa6";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -1034,7 +1034,7 @@ function makePuppet(gltf, entry) {
   const root = gltf.scene;
   budgetTextures(root);
   root.updateMatrixWorld(true);
-  const bones = new Map(); // name -> bone
+  const bones = new Map(); // name -> joint or the biped's motion root
   const rest = new Map();  // bone -> rest transforms (local + world), captured before any animation
   const captureRest = () => {
     root.updateMatrixWorld(true);
@@ -1050,6 +1050,10 @@ function makePuppet(gltf, entry) {
     if (!o.isBone || bones.has(o.name)) return;
     bones.set(o.name, o);
   });
+  // GLTFLoader only marks skin joints as bones. Bip001 often has no weights
+  // itself, but drives both the pelvis and sibling clothing / equipment chains.
+  const motionRoot = bones.get("Bip001_Pelvis")?.parent;
+  if (motionRoot?.name === "Bip001") bones.set(motionRoot.name, motionRoot);
   captureRest();
   const head = bones.get("Bip001_Head");
   const feet = ["Bip001_L_Foot", "Bip001_R_Foot"].map((n) => bones.get(n)).filter(Boolean);
@@ -1484,7 +1488,7 @@ function applySwitchParts() {
   // cafe clips: plain body only; battle clips: geared body only; anything else (e.g. the Carrier clips):
   // both, as their own file draws them
   const name = action ? action.getClip().name : "";
-  const cafe = /^Cafe/i.test(name);
+  const cafe = isCafePose(name);
   const battle = /^(Normal|Kneel|Stand|Move|Formation|Exs|Victory|Vital|Tactical)/i.test(name);
   for (const { plain, full } of pairs) { setHidden(plain, battle, cafe); setHidden(full, cafe, battle); }
   step(0);
@@ -1797,17 +1801,30 @@ function nodesOf(clip) {
   }
   return set;
 }
+// A furniture clip has a translated name in the player and a temporary one
+// in the preview grid. Use the active timeline, not the UI label or the
+// furniture's visibility. Victory and field timelines also use this player.
+function isCafePose(name = "") {
+  return /(?:^|_)Cafe(?:_|$)/i.test(name) ||
+    (cafe?.clipName === name && cafe.it.kind !== "victory" && cafe.it.kind !== "field");
+}
+
 // Props option: "all", "noacc" (hide accessories like bags), "none" (also hide weapons/held props).
 function applyOptionalProps() {
   const d = driver();
   if (!d) return;
-  propsFor(d, model, swap, propsMode(), action?.getClip());
-  syncBorrowedWeapons();
-  syncOwnWeaponClones();
+  const clip = action?.getClip(), mode = propsMode();
+  const showHand = !!clip && mode !== "none" && !isCafePose(clip.name);
+  syncOwnWeaponClones(showHand);
+  const borrowing = !!gunBorrow && document.body.classList.contains("lab");
+  for (const o of gunDonorClones) o.visible = borrowing && showHand;
+  const replaced = showHand && (ownWeaponClones.some(o => o.visible) || borrowing);
+  propsFor(d, model, swap, mode, clip, replaced);
+  if (borrowing && (gunBorrow === "off" || gunDonorClones.length)) hideOwnWeapons();
   applyHeadgear();
 }
 // d = the puppet playing the clip, model = the one shown (the same without a swap)
-function propsFor(d, model, swap, mode, clip) {
+function propsFor(d, model, swap, mode, clip, replaced = false) {
   const nodes = clip ? nodesOf(clip) : new Set();
   const optional = new Set(d.optional.map((x) => x.mesh));
   const unused = new Set(); // optional parts the playing clip doesn't move
@@ -1821,9 +1838,8 @@ function propsFor(d, model, swap, mode, clip) {
   }
   // 动作互换时隐藏动作来源的武器：模型自带的枪要么留在手上、要么被隐藏/换成别人的，避免同时出现两把枪
   if (swap) for (const o of d.props) if (looksLikeWeapon(o)) o.visible = false;
-  // 动作互换时隐藏动作来源的武器/技能道具：模型自带的枪要么留在手上、要么被隐藏/换成别人的，
-  // 只要不是「模型自带」这一种情况（隐藏枪械 / 借别的学生的枪）就别让动作来源的枪形道具露出来
-  if (swap && (ownWeaponClones.length || gunBorrow)) for (const o of d.props) if (/skill.?prop/i.test(o.name || "")) o.visible = false;
+  // 主角的手持副本不应改变其他参与者或家具互动中的剧情道具。
+  if (swap && replaced) for (const o of d.props) if (/skill.?prop/i.test(o.name || "")) o.visible = false;
   // the other student's motion can't hold the model's props, so prop-made accessories go with them;
   // the motion student's own prop-made accessories (Serina (Christmas)'s gift bag) come with its props
   for (const o of model.accessories) o.visible = mode === "all" && !o.userData.switchHidden && !(swap && o.userData.fromProp) && !unused.has(o);
@@ -2023,13 +2039,18 @@ function bindSwap(model, donor) {
   }
   const order = [];
   model.root.traverse((o) => {
-    if (!o.isBone || model.bones.get(o.name) !== o) return;
+    if (model.bones.get(o.name) !== o) return;
     const src = donor.bones.get(o.name);
     if (!src) { order.push({ t: o, src: null }); return; }
     const tr = model.rest.get(o), sr = donor.rest.get(src);
     const entry = { t: o, src, tr, sr, delta: sr.wq.clone().invert().multiply(tr.wq) }; // inv(srcRestW) * tgtRestW
     const eye = EYE_BONE.test(normName(o.name)) && model.head && donor.head;
-    if (o === model.hips && donor.hips) entry.mode = "hips";
+    // Copy the shared motion root before solving the pelvis in world space.
+    // Otherwise the model's idle holds e.g. Ichika's coat at the origin as
+    // the pelvis moves to the sofa. Both solves are absolute, so the pelvis
+    // doesn't receive the same displacement twice.
+    if ((o === model.hips && donor.hips) ||
+        (o.name === "Bip001" && o === model.hips?.parent && src === donor.hips?.parent)) entry.mode = "hips";
     else if (eye) entry.basis = positionBasis(tr, sr, headW[0], headW[1], eyeRatio[/eyed?l/.test(normName(o.name)) ? "l" : "r"]);
     else if (model.hips && donor.hips && isUnder(o, model.hips) && isUnder(src, donor.hips))
       entry.basis = positionBasis(tr, sr, hipsW[0], hipsW[1], new THREE.Vector3(ratio, ratio, ratio));
@@ -2362,9 +2383,7 @@ let playing = true;
 let loadToken = 0;
 let localSerial = 0;
 $("import-glb").onclick = () => $("local-glb").click();
-$("local-glb").onchange = async e => {
-  const files = [...e.target.files];
-  e.target.value = "";
+async function importLocalFiles(files) {
   let first, invalid = 0;
   for (const f of files) {
     try {
@@ -2390,6 +2409,11 @@ $("local-glb").onchange = async e => {
     void load(first, null, undefined, false);
   }
   notice(invalid ? t("notice.importSkipped", { n: invalid }) : t("notice.imported"));
+}
+$("local-glb").onchange = async e => {
+  const files = [...e.target.files];
+  e.target.value = "";
+  await importLocalFiles(files);
 };
 const driver = () => swap?.donor ?? model;
 
@@ -2647,8 +2671,6 @@ async function load(modelEntry, motionEntry, wantAnim, preserveInteraction = tru
       applyGunDonor();
     }
     setClips(wantAnim);
-    // 动作互换时模型自带武器要重新挂到手上（swap 非空且没在借别人的枪）
-    attachOwnWeaponToHand();
     syncCafeOptions();
     $("retarget-note").classList.add("hidden");
     updateChips();
@@ -2763,7 +2785,7 @@ function setLab(on) {
     gunBorrow = "";
     try { localStorage.removeItem(GUN_KEY); } catch {}
     $("halo-src").value = $("gun-src").value = "";
-    if (model) { applyHalo(); applyOptionalProps(); attachOwnWeaponToHand(); }
+    if (model) { applyHalo(); applyOptionalProps(); }
   }
 }
 // 换父节点但保持世界变换不变（否则遇到父级带缩放的骨骼，光环会被放大成巨型圆环）
@@ -2903,12 +2925,6 @@ function clearGunDonorClones() {
   gunDonorClones = [];
 }
 
-// step() 每帧都会调 applyOptionalProps：只有实验区已解锁，并且确实选了隐藏或已挂上借来的枪时才压住自带武器
-function syncBorrowedWeapons() {
-  if (!gunBorrow || !document.body.classList.contains("lab")) return;
-  if (gunBorrow === "off" || gunDonorClones.length) hideOwnWeapons();
-}
-
 // ---------- 动作互换时保留模型自带的枪械 ----------
 // 互换动作后，模型的武器骨骼（Bip001_Weapon）不在动作来源的骨骼表里，自带武器要么停在胯部、
 // 要么被 bindSwap 隐藏掉。这里按「实验区借枪」的同一套手骨挂载，把自带武器副本钉到模型右手上。
@@ -2918,16 +2934,15 @@ function clearOwnWeaponClones() {
   ownWeaponClones = [];
 }
 function attachOwnWeaponToHand() {
-  clearOwnWeaponClones();
-  if (!model || !swap || gunBorrow || propsMode() === "none") return;
   const hand = handBoneOf(model.root);
   const handRest = hand && model.rest.get(hand)?.w;
   if (!handRest) return;
   const from = handRest.clone().invert();
-  const meshes = ownWeaponMeshes().filter((o) => o.geometry && !o.userData.switchHidden);
+  const meshes = ownWeaponMeshes().filter((o) => o.geometry);
   for (const m of meshes) {
     const rw = model.restWorld?.get(m) ?? m.matrixWorld;
     const clone = new THREE.Mesh(m.geometry, m.material);
+    clone.userData.weaponSource = m;
     clone.name = m.name ? `${m.name}_hand` : "own-weapon";
     clone.frustumCulled = false;
     clone.visible = true;
@@ -2942,15 +2957,16 @@ function attachOwnWeaponToHand() {
   if (meshes.length) vmGun(`own:${meshes.length}:${hand.name || hand.type}`);
 }
 
-// 道具下拉切换（全部显示/无）或动作来回切换时，自动挂上/摘掉「模型自带」的枪
-function syncOwnWeaponClones() {
-  if (!model || !swap || gunBorrow || propsMode() === "none") {
-    if (ownWeaponClones.length) clearOwnWeaponClones();
-    return;
+// 只在需要手持武器的动作里创建副本。预览格来回切换时复用副本，
+// 选择新模型、动作来源或借用武器时再清理。
+function syncOwnWeaponClones(showHand) {
+  const enabled = showHand && !!swap && !gunBorrow;
+  if (enabled && !ownWeaponClones.length && ownWeaponMeshes().length) attachOwnWeaponToHand();
+  for (const o of ownWeaponClones) {
+    const src = o.userData.weaponSource;
+    o.visible = enabled && !src.userData.switchHidden;
+    o.material = src.material;
   }
-  if (ownWeaponClones.length) return;
-  if (!ownWeaponMeshes().some((o) => o.geometry && !o.userData.switchHidden)) return;
-  attachOwnWeaponToHand();
 }
 
 function fillGunDonors() {
@@ -2986,8 +3002,7 @@ async function applyGunDonor() {
   clearOwnWeaponClones();
   gunBorrow = pick;
   if (!model) return;
-  if (!pick) { applyOptionalProps(); attachOwnWeaponToHand(); return; }
-  if (pick === "off") { hideOwnWeapons(); return; }
+  if (!pick || pick === "off") { applyOptionalProps(); return; }
   const entry = byName.get(pick);
   if (!entry) { gunBorrow = ""; applyOptionalProps(); return; }
   // 借来的枪真正挂上之前先留着自带枪：加载失败、对方没有枪骨或没有武器网格时不会两手空空
@@ -3025,7 +3040,7 @@ async function applyGunDonor() {
     attached++;
   }
   if (!attached) { vmGun("no-weapon"); applyOptionalProps(); return; }
-  hideOwnWeapons();
+  applyOptionalProps();
   vmGun(`ok:${attached}:${dstAnchor.name || dstAnchor.type}`);
 }
 // 真机 / 远程调试用：确认枪械借用状态
@@ -3055,6 +3070,7 @@ try {
       };
     }),
     ownClones: ownWeaponClones.length,
+    ownClonesVisible: ownWeaponClones.filter((o) => o.visible).length,
     ownCloneNames: ownWeaponClones.map((c) => c.name).slice(0, 8),
     donorProps: swap ? { total: swap.donor.props.length, visible: swap.donor.props.filter((o) => o.visible).map((o) => o.name).slice(0, 8) } : null,
   });
@@ -4005,6 +4021,12 @@ $("stage").addEventListener("drop", (e) => {
   if (!hasFiles(e)) return;
   e.preventDefault();
   $("stage").classList.remove("bg-drop");
+  const dropped = [...e.dataTransfer.files];
+  // 拖进来的全是 .glb 就当作本地模型导入（与「导入 GLB」按钮共用 importLocalFiles）
+  if (dropped.length && dropped.every((f) => /\.glb$/i.test(f.name))) {
+    importLocalFiles(dropped);
+    return;
+  }
   setBgPanel(true);
   addBackgroundFiles(e.dataTransfer.files);
 });
@@ -6173,7 +6195,7 @@ async function refreshVoiceCachedSet() {
 function loadVoicesManifest() {
   if (voicesManifest) return Promise.resolve(voicesManifest);
   if (!voicesManifestPromise) {
-    voicesManifestPromise = fetch("./voices.json?v=mxmycxipgv")
+    voicesManifestPromise = fetch("./voices.json?v=mxmyd6gxa6")
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`voices.json ${r.status}`))))
       .then((j) => (voicesManifest = j?.models ?? j ?? {}))
       .catch((e) => { voicesManifestError = true; console.warn("语音清单加载失败：", e); return (voicesManifest = {}); });
