@@ -6,9 +6,10 @@
 <title>蔚蓝档案动作互换 · Blue Archive Motion Swap</title>
 <meta name="description" content="蔚蓝档案动作互换（Blue Archive Motion Swap）：在浏览器里浏览蔚蓝档案的学生模型、动作与家具互动。">
 <script>try { const t = localStorage.getItem("ba-viewer-theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch {}</script>
-<link rel="stylesheet" href="./style.css?v=mxmyd6gxa6">
+<link rel="stylesheet" href="./style.css?v=pack-1.0.2">
 <link rel="modulepreload" href="./vendor/three.module.min.js" crossorigin>
-  <link rel="preload" href="./models.json" as="fetch" crossorigin>
+<link rel="modulepreload" href="./vendor/three.core.min.js" crossorigin>
+<link rel="preload" href="./models.json" as="fetch" crossorigin>
 </head>
 <body>
 <div id="app">
@@ -98,7 +99,9 @@
   </aside>
 
   <main id="stage">
-    <canvas id="canvas"></canvas>
+    <canvas id="canvas" style="opacity:0"></canvas>
+    <canvas id="soft-canvas" hidden aria-hidden="true"></canvas>
+    <button id="display-mode" type="button" class="btn small subtle" hidden title="兼容预览保留模型、动作与视角控制。高级着色、阴影、多格预览和导出需要 WebGL 2。">兼容预览 · 重试图形加速</button>
     <button id="open-side" class="btn floating" data-i18n-aria="side.showAria" aria-label="Show student list">☰ <span data-i18n="side.openBtn">Students</span></button>
     <div id="empty" class="overlay">
       <p data-i18n="empty.pick">Pick a student to load their model.</p>
@@ -426,9 +429,9 @@
   <p><button type="button" onclick="location.reload()">重新加载</button></p>
 </div>
 <div id="gl-warn" class="boot-warn gl-warn" hidden>
-  <strong>显卡上下文被系统回收了</strong>
+  <strong>图形加速暂时中断</strong>
   <p>手机内存吃紧时，系统会强制收回 WebGL 上下文，表现就是模型消失或整页白掉。这一页的模型还留在内存里，可以试着恢复。</p>
-  <p id="gl-warn-tip">如果反复出现，请关掉其它 App 后重试，或换用系统浏览器；爱丽丝已经把画质降到适合手机的档位了。</p>
+  <p id="gl-warn-tip">正在恢复画面，若暂时无法恢复会切换到兼容预览。</p>
   <p>
     <button type="button" id="gl-reload">重新加载</button>
     <button type="button" id="gl-lite" hidden>再省一点画质</button>
@@ -487,6 +490,6 @@
     }, 15000);
   })();
 </script>
-<script type="module" src="./app.js?v=mxmyd6gxa6"></script>
+<script type="module" src="./app.js?v=pack-1.0.2"></script>
 </body>
 </html>

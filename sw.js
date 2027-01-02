@@ -1,7 +1,7 @@
 // The script, exporter and renderer are one versioned package. Do not replace
 // a working installation if an essential file could not be downloaded.
 import { ICON_ROOT } from "./paths.js";
-const VERSION = "mxmyd6gxa6";
+const VERSION = "pack-1.0.2";
 const SHELL_PREFIX = "ba-motion-shell:" + self.registration.scope + ":";
 const CACHE = SHELL_PREFIX + VERSION;
 const ASSETS = "ba-assets-v1";
@@ -15,6 +15,8 @@ const CORE = [
   "./app.js",
   "./paths.js",
   "./transfer.js",
+  "./render-support.js",
+  "./dance.js",
   "./export.js",
   "./mx-shaders.js",
   "./labels-zh.js",
@@ -47,11 +49,23 @@ const here = new URL(self.registration.scope);
 const keyOf = (path) => new URL(path, here).href;
 const CORE_PATHS = new Set(CORE.map((p) => new URL(p, here).pathname));
 
-async function put(cache, path, res) {
-  if (res && res.ok) {
-    try { await cache.put(keyOf(path), res.clone()); } catch {}
-  }
-  return res;
+// A busy or disabled CacheStorage must not block the document or its
+// imports. Network responses are returned before their cache writes finish.
+async function readShell(name, key) {
+  let timer;
+  try {
+    return await Promise.race([
+      caches.open(name).then(c=>c.match(key, { ignoreSearch:true })),
+      new Promise(resolve=>{ timer=setTimeout(resolve,800); }),
+    ]);
+  } catch { return undefined; }
+  finally { clearTimeout(timer); }
+}
+function remember(event, name, key, response) {
+  const copy = response.clone();
+  const job = caches.open(name).then(c=>c.put(key,copy)).catch(()=>{});
+  event.waitUntil(job);
+  return response;
 }
 
 async function fetchInto(cache, path, skipExisting = false) {
@@ -63,7 +77,8 @@ async function fetchInto(cache, path, skipExisting = false) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 12000);
   try {
-    const res = await fetch(new Request(key, { cache:"no-cache", signal:ctl.signal }));
+    const url = /\/(app|dance|render-support|transfer|labels-zh)\.js$|\/style\.css$/.test(key) ? key+"?v="+VERSION : key;
+    const res = await fetch(new Request(url, { cache:"no-cache", signal:ctl.signal }));
     if (!res.ok || res.status === 206 || (key.endsWith(".webp") && !res.headers.get("content-type")?.startsWith("image/"))) return false;
     await cache.put(key, res);
     return true;
@@ -74,7 +89,14 @@ async function fetchInto(cache, path, skipExisting = false) {
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE);
-    const results = await Promise.all([...CORE,...VENDOR].map(p => fetchInto(cache, p)));
+    const todo = [...CORE, ...VENDOR];
+    const results = await Promise.all(Array.from({length:4}, async () => {
+      while (todo.length) {
+        const path = todo.shift();
+        if (!await fetchInto(cache, path) && !await fetchInto(cache, path)) return false;
+      }
+      return true;
+    }));
     if (results.includes(false)) throw new Error("离线文件不完整，继续使用上一版。");
     await self.skipWaiting();
   })());
@@ -83,7 +105,7 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
-    await Promise.all(keys.filter(k => (k.startsWith(SHELL_PREFIX) || k.startsWith("ba-shell-")) && k !== CACHE).map(k => caches.delete(k)));
+    await Promise.all(keys.filter(k => k.startsWith(SHELL_PREFIX) && k !== CACHE).map(k => caches.delete(k)));
     await self.clients.claim();
   })());
 });
@@ -149,8 +171,7 @@ self.addEventListener("fetch", (event) => {
   if (req.mode === "navigate") {
     if (url.pathname !== here.pathname && url.pathname !== new URL("index.html", here).pathname) return;
     event.respondWith((async () => {
-      const cache = await caches.open(CACHE);
-      const cached = async () => (await cache.match(keyOf("./index.html"))) || cache.match(keyOf("./"));
+      const cached = async () => (await readShell(CACHE,keyOf("./index.html"))) || readShell(CACHE,keyOf("./"));
       if (self.navigator.onLine === false) {
         const hit = await cached();
         if (hit) return hit;
@@ -160,7 +181,7 @@ self.addEventListener("fetch", (event) => {
           fetch(req),
           new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 3000)),
         ]);
-        if (res?.ok) return await put(cache, "./index.html", res);
+        if (res?.ok) return remember(event, CACHE, keyOf("./index.html"), res);
         return (await cached()) || res;
       } catch {
         return (await cached()) || Response.error();
@@ -178,13 +199,12 @@ self.addEventListener("fetch", (event) => {
   if (isIcon || isOther) {
     const cacheName = isIcon ? ASSETS : CACHE;
     event.respondWith((async () => {
-      const cache = await caches.open(cacheName);
-      const hit = await cache.match(req, { ignoreSearch: true });
+      const hit = await readShell(cacheName,req);
       if (hit) return hit;
       try {
         const res = await fetch(req);
         if (res && res.ok && res.status !== 206 && (!isIcon || res.headers.get("content-type")?.startsWith("image/"))) {
-          try { await cache.put(req, res.clone()); } catch {}
+          remember(event,cacheName,req,res);
         }
         return res;
       } catch (e) {
@@ -196,10 +216,17 @@ self.addEventListener("fetch", (event) => {
 
   // 外壳小文件：网络优先（发版立刻生效），断网/2.5 秒回退缓存
   if (CORE_PATHS.has(p)) {
+    // Versioned modules must match their page. During deployment a previous
+    // worker must never substitute its own app or CSS for a newer request.
+    const build = url.searchParams.get("v");
+    if (build && build !== VERSION) return;
     event.respondWith((async () => {
-      const cache = await caches.open(CACHE);
       const key = keyOf(p);
-      const cached = () => cache.match(key, { ignoreSearch:true });
+      const cached = () => readShell(CACHE,key);
+      if (build === VERSION && !url.searchParams.has("retry")) {
+        const hit = await cached();
+        if (hit) return hit;
+      }
       if (!self.navigator.onLine) {
         const hit = await cached();
         if (hit) return hit;
@@ -210,11 +237,11 @@ self.addEventListener("fetch", (event) => {
           new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 2500)),
         ]);
         if (res && res.ok) {
-          try { await cache.put(key, res.clone()); } catch {}
+          remember(event,CACHE,key,res);
         }
         return res.ok ? res : (await cached()) || res;
       } catch {
-        return (await cache.match(key)) || (await cache.match(key, { ignoreSearch: true })) || Response.error();
+        return (await cached()) || Response.error();
       }
     })());
   }

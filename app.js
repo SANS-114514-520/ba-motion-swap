@@ -1,10 +1,12 @@
-import { checkAbort, fetchWhole, fetchParts, validateGlb, verifyModel, linkParams } from "./transfer.js";
+import { DANCE_NAME, syncDance, prepareDance } from "./dance.js?v=pack-1.0.2";
+import { displayRatio, openWebGL, makeSoftwarePreview } from "./render-support.js?v=pack-1.0.2";
+import { checkAbort, fetchParts, fetchAvailable, cachedRead, validateGlb, verifyModel, linkParams } from "./transfer.js?v=pack-1.0.2";
 import { PUBLIC_SITE, LOOPBACK, DATA_ROOT, ICON_ROOT } from "./paths.js";
 import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "./vendor/addons/environments/RoomEnvironment.js";
-import { zhClip, zhInteractionName, zhVictoryVariant, zhEnvName } from "./labels-zh.js?v=mxmyd6gxa6";
+import { zhClip, zhInteractionName, zhVictoryVariant, zhEnvName } from "./labels-zh.js?v=pack-1.0.2";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -62,7 +64,7 @@ let askedPersist = false;
 function requestPersist() {
   if (askedPersist) return;
   askedPersist = true;
-  try { navigator.storage?.persist?.(); } catch {}
+  try { navigator.storage?.persist?.()?.catch(() => {}); } catch {}
 }
 
 // ---------- language menu & initial static i18n ----------
@@ -165,23 +167,30 @@ onLangChange(syncKeyHints);
 
 // ---------- manifest ----------
 async function readJson(path, fallback) {
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), fallback === undefined ? 12000 : 4500);
-  try {
-    const res = await fetch(path, { signal:ctl.signal });
-    if (!res.ok) throw new Error(path + " HTTP " + res.status);
-    const data = await res.json();
-    if (path === "./models.json" && !Array.isArray(data?.models)) throw new Error("模型清单格式错误");
-    return data;
-  } catch (err) {
-    if (fallback !== undefined) return fallback;
-    const warn = $("boot-warn");
-    warn.querySelector("strong").textContent = "模型清单加载失败";
-    warn.querySelector("p").textContent = "请检查 web/models.json 是否完整，并通过 Start.cmd 或静态服务启动。";
-    warn.querySelectorAll("p")[1].textContent = err.message;
-    warn.hidden = false;
-    throw err;
-  } finally { clearTimeout(timer); }
+  const required = fallback === undefined;
+  let last;
+  for (let pass=0; pass < (required ? 3 : 2); pass++) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), required ? 6500 : 2200);
+    try {
+      const url = pass ? path + "?retry=" + pass : path;
+      const res = await fetch(url, {signal:ctl.signal,cache:pass ? "reload" : "default"});
+      if (!res.ok) throw new Error(path + " HTTP " + res.status);
+      const value = await res.json();
+      if (required && (!Array.isArray(value?.models) || !value.models.length)) throw new Error("模型清单格式错误");
+      return value;
+    } catch (e) {
+      last=e;
+      if (required) $("list").textContent = "正在重新连接模型清单…";
+    } finally { clearTimeout(timer); }
+  }
+  if (!required) return fallback;
+  const warn = $("boot-warn");
+  warn.querySelector("strong").textContent = "模型清单加载失败";
+  warn.querySelector("p").textContent = "请检查网络或本地整合包中的 models.json。";
+  warn.querySelectorAll("p")[1].textContent = last.message;
+  warn.hidden = false;
+  throw last;
 }
 const [manifest, namesZh, furnitureZh, schoolsZh, hostedList, furnitureNames, victoryData, fieldData] =
   await Promise.all([
@@ -250,6 +259,7 @@ function setIcon(img, entry, initials = false) {
   };
   if (!url || brokenIcons.has(url)) { fallback(); return; }
   img.loading = "lazy";
+  if (initials) img.fetchPriority = "low";
   img.decoding = "async";
   img.crossOrigin = "anonymous";
   img.onerror = () => {
@@ -648,36 +658,75 @@ const memGB = Number(navigator.deviceMemory) || 0;
 const cores = Number(navigator.hardwareConcurrency) || 8;
 const forcedLite = (() => { try { return localStorage.getItem("ba-lite") === "1"; } catch { return false; } })();
 const MOBILE = touchOnly || smallScreen;
-const LOW_POWER = forcedLite || (MOBILE && ((memGB > 0 && memGB <= 4) || cores <= 6));
+const LOW_POWER = forcedLite || (memGB > 0 && memGB <= 4) || cores <= 4 || (MOBILE && cores <= 6);
 const DPR_CAP = LOW_POWER ? 1 : MOBILE ? 1.5 : 2;
 const TEXTURE_CAP = LOW_POWER ? 1024 : MOBILE ? 2048 : 4096;
-const SHADOW_SIZE = LOW_POWER ? 1024 : MOBILE ? 1536 : 2048;
+const SHADOW_SIZE = LOW_POWER ? 768 : MOBILE ? 1024 : 1536;
 // 方便在真机 / 远程调试里确认自己落在哪一档
 try { window.__tier = { MOBILE, LOW_POWER, forcedLite, DPR_CAP, TEXTURE_CAP, SHADOW_SIZE, memGB, cores }; } catch {}
-const renderer = new THREE.WebGLRenderer({
-  canvas,
-  antialias: !MOBILE && !LOW_POWER,
-  preserveDrawingBuffer: false,
-  powerPreference: MOBILE || LOW_POWER ? "default" : "high-performance",
-});
-renderer.setPixelRatio(Math.min(devicePixelRatio || 1, DPR_CAP));
-if (MOBILE) renderer.debug.checkShaderErrors = false;
-renderer.outputColorSpace = THREE.SRGBColorSpace;
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = LOW_POWER ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
-
-// 手机内存紧张时系统会直接回收 WebGL 上下文（页面不报错，模型就没了/整页白）。
-// 拦下默认行为、给出可操作的提示，至少让用户知道发生了什么。
+const softCanvas = $("soft-canvas");
+let gpu = openWebGL(canvas, THREE, !MOBILE && !LOW_POWER && devicePixelRatio <= 1 && innerWidth*innerHeight < 2200000, LOW_POWER);
+let software = null;
+const softwarePreview = () => software ?? (software = makeSoftwarePreview(softCanvas, THREE));
+let renderer = gpu ?? softwarePreview();
+let glLostCount = 0, recoveryTimer, resolutionScale = 1, firstFrame = true;
 const glWarn = $("gl-warn");
-let glLostCount = 0;
-canvas.addEventListener("webglcontextlost", (e) => {
+function syncDisplay() {
+  const soft = !!renderer.software;
+  softCanvas.hidden = !soft;
+  canvas.style.opacity = soft || firstFrame ? "0" : "1";
+  $("display-mode").hidden = !soft;
+  $("previews-btn").hidden = soft;
+  for (const id of ["shader","outline","shadows","mx-tune-btn","export-btn","env-add","bg-add"]) {
+    $(id).disabled = soft;
+  }
+  if (soft && window.__baBooted && previewsOpen()) setPreviewsOpen(false);
+  if (window.__baBooted) syncMxUi();
+  if (window.__tier) window.__tier.software = soft;
+}
+syncDisplay();
+function changeDisplay(next) {
+  if (!next || exporting) return;
+  renderer = next;
+  renderFault = false;
+  firstFrame = true;
+  glWarn.hidden = true;
+  syncDisplay();
+  resize();
+  if (model) { applyLook(); step(0); }
+}
+function useSoftware() {
+  if (exporting) { recoveryTimer = setTimeout(useSoftware, 250); return; }
+  changeDisplay(softwarePreview());
+}
+canvas.addEventListener("webglcontextlost", e => {
   e.preventDefault();
+  if (!gpu || renderer.software) return;
   glLostCount++;
-  if (glWarn) glWarn.hidden = false;
+  resolutionScale = Math.min(resolutionScale, .7);
+  canvas.style.opacity = "0";
+  glWarn.hidden = false;
+  clearTimeout(recoveryTimer);
+  recoveryTimer = setTimeout(useSoftware, 1000);
 });
 canvas.addEventListener("webglcontextrestored", () => {
-  if (glWarn) glWarn.hidden = true;
+  clearTimeout(recoveryTimer);
+  // Run after Three has rebuilt its own context state. Avoid an endless
+  // loss/restore cycle on devices that cannot sustain the GPU allocation.
+  requestAnimationFrame(() => {
+    if (gpu && !gpu.getContext().isContextLost() && glLostCount < 2) changeDisplay(gpu);
+    else useSoftware();
+  });
 });
+$("display-mode").onclick = () => {
+  if (!gpu) gpu = openWebGL(canvas, THREE, false, true);
+  if (!gpu || gpu.getContext().isContextLost()) {
+    notice("WebGL 2 暂时不可用，已保留兼容预览。可检查浏览器的图形加速设置。");
+    return;
+  }
+  glLostCount = 0;
+  changeDisplay(gpu);
+};
 $("gl-reload")?.addEventListener("click", () => location.reload());
 if (!forcedLite && $("gl-lite")) $("gl-lite").hidden = false;
 $("lite-toggle").checked = forcedLite;
@@ -819,8 +868,15 @@ function resize() {
   const panel = $("controls");
   const ph = panel.offsetHeight ? panel.offsetHeight + 12 : 0; // 0 while hidden
   camera.setViewOffset(w, h, 0, Math.round(ph / 2), w, h);
-  if (canvas.width !== Math.floor(sw * renderer.getPixelRatio()) ||
-      canvas.height !== Math.floor(sh * renderer.getPixelRatio())) renderer.setSize(sw, sh, false);
+  if (sw > 0 && sh > 0) {
+    const ratio = displayRatio(sw, sh, devicePixelRatio, MOBILE, LOW_POWER, renderer.software) *
+      (renderer.software ? 1 : resolutionScale);
+    const target = renderer.software ? softCanvas : canvas;
+    const changed = Math.abs(renderer.getPixelRatio() - ratio) > 1e-6;
+    if (changed) renderer.setPixelRatio(ratio);
+    if (changed || firstFrame || target.width !== Math.floor(sw * ratio) || target.height !== Math.floor(sh * ratio))
+      renderer.setSize(sw, sh, false);
+  }
   camera.aspect = w / Math.max(h, 1);
   camera.updateProjectionMatrix();
   const pr = renderer.getPixelRatio();
@@ -889,11 +945,11 @@ async function download(m, onProgress, signal, persist = false) {
   checkAbort(signal);
   if (m.localFile) return validateGlb(await m.localFile.arrayBuffer(), m.size);
   const key = modelUrl(m);
-  const hit = await cacheGet(key);
+  const hit = await cachedRead(async () => (await cacheGet(key))?.arrayBuffer());
   checkAbort(signal);
   if (hit) {
-    try { return await verifyModel(await hit.arrayBuffer(), m); }
-    catch (err) { console.warn("[cache] 忽略损坏的模型", m.name, err); await cacheDelete(key); cached.delete(m.name); }
+    try { return await verifyModel(hit, m); }
+    catch (err) { console.warn("[cache] 忽略损坏的模型", m.name, err); void cacheDelete(key); cached.delete(m.name); }
   }
   requestPersist();
   const encoded = m.file.split("/").map(encodeURIComponent).join("/");
@@ -907,33 +963,32 @@ async function download(m, onProgress, signal, persist = false) {
   const mirrors = mirrorList(m.file).filter(url => url !== localUrl(m.file)).sort((a,b) => rank(a) - rank(b));
   let buf = null, lastError = null;
   const opts = { signal, total:m.size, onProgress };
-  const attempt = async (url, patient = false, timeout = 6000) => {
+  // A stalled local origin or a cached 404 should not serially block the
+  // other hosted copies. Local assets still work in airplane mode.
+  const preferred = navigator.onLine === false ? priority.filter(url=>url===bundled) : priority;
+  if (preferred.length) {
     try {
-      const out = await verifyModel(await fetchWhole(url, { ...opts, patient, timeout }), m);
-      checkAbort(signal);
-      if (mirrors.includes(url)) noteFastHost(url);
-      return out;
-    } catch (e) {
-      checkAbort(signal);
-      lastError = e;
-      return null;
-    }
-  };
-  for (const url of priority) {
-    if (buf || (navigator.onLine === false && url !== bundled)) break;
-    buf = await attempt(url, false, 4000);
+      const hit = await fetchAvailable(preferred, { ...opts, timeout:4000, idle:8000 }, data=>verifyModel(data,m));
+      buf = hit.buffer;
+    } catch (e) { checkAbort(signal); lastError=e; }
   }
   if (!buf && navigator.onLine === false) throw new Error("当前离线，模型尚未保存。可从本机导入 GLB。");
   if (!buf) {
     try {
-      const result = await fetchParts(mirrors, { ...opts, workers:persist ? 3 : LOW_POWER ? 4 : 8 });
+      const result = await fetchParts(mirrors, { ...opts, workers:persist ? 2 : LOW_POWER || renderer.software ? 3 : 5 });
       if (result) {
         buf = await verifyModel(result.buffer, m);
         noteFastHost(result.fastest);
       }
     } catch (e) { checkAbort(signal); lastError = e; }
   }
-  for (let i = 0; !buf && i < mirrors.length; i++) buf = await attempt(mirrors[i], i === mirrors.length - 1);
+  if (!buf) {
+    try {
+      const best = await fetchAvailable(mirrors, { ...opts, timeout:4200, idle:8500 }, data=>verifyModel(data,m));
+      noteFastHost(best.url);
+      buf=best.buffer;
+    } catch (e) { checkAbort(signal); lastError=e; }
+  }
   checkAbort(signal);
   if (!buf) throw lastError || new Error("模型下载失败");
   const write = storeModel(m, key, buf);
@@ -986,7 +1041,9 @@ function matchWindingToNormals(geo) {
 // 手机上一张 4096×4096 的 RGBA 贴图就是 64MB 显存，几个角色叠起来直接把驱动打崩。
 // 这里在模型建好之前把超限的贴图缩到 TEXTURE_CAP，并限制各向异性过滤。
 function budgetTextures(root) {
-  if (!MOBILE || !root) return;
+  const compat = renderer.software;
+  if (!root || (!MOBILE && !compat && !LOW_POWER)) return;
+  const limit = compat ? 1024 : TEXTURE_CAP;
   const seen = new Set();
   const shrink = (t) => {
     if (!t || !t.isTexture || seen.has(t)) return;
@@ -998,8 +1055,8 @@ function budgetTextures(root) {
     const iw = img.width || img.videoWidth || 0;
     const ih = img.height || img.videoHeight || 0;
     const big = Math.max(iw, ih);
-    if (!big || big <= TEXTURE_CAP) return;
-    const k = TEXTURE_CAP / big;
+    if (!big || big <= limit) return;
+    const k = limit / big;
     try {
       const c = document.createElement("canvas");
       c.width = Math.max(1, Math.round(iw * k));
@@ -1805,7 +1862,7 @@ function nodesOf(clip) {
 // in the preview grid. Use the active timeline, not the UI label or the
 // furniture's visibility. Victory and field timelines also use this player.
 function isCafePose(name = "") {
-  return /(?:^|_)Cafe(?:_|$)/i.test(name) ||
+  return name === DANCE_NAME || /(?:^|_)Cafe(?:_|$)/i.test(name) ||
     (cafe?.clipName === name && cafe.it.kind !== "victory" && cafe.it.kind !== "field");
 }
 
@@ -1820,7 +1877,11 @@ function applyOptionalProps() {
   for (const o of gunDonorClones) o.visible = borrowing && showHand;
   const replaced = showHand && (ownWeaponClones.some(o => o.visible) || borrowing);
   propsFor(d, model, swap, mode, clip, replaced);
-  if (borrowing && (gunBorrow === "off" || gunDonorClones.length)) hideOwnWeapons();
+  if (clip?.name === DANCE_NAME) {
+    // The dance has no prop tracks. Some files show all held props at rest.
+    for (const o of d.props) o.visible = false;
+    hideOwnWeapons();
+  } else if (borrowing && (gunBorrow === "off" || gunDonorClones.length)) hideOwnWeapons();
   applyHeadgear();
 }
 // d = the puppet playing the clip, model = the one shown (the same without a swap)
@@ -2417,7 +2478,12 @@ $("local-glb").onchange = async e => {
 };
 const driver = () => swap?.donor ?? model;
 
-let loadingPair = false, toastTimer;
+let loadingPair = false, toastTimer, reconnectLoad = null;
+addEventListener("online", () => {
+  const pending = reconnectLoad;
+  reconnectLoad = null;
+  if (pending && !loadingPair && pending.token === loadToken && !$("error").classList.contains("hidden")) pending.retry();
+});
 function notice(message) {
   const node = $("notice");
   node.textContent = message;
@@ -2476,6 +2542,10 @@ async function parseModel(entry, signal, progress) {
       throw new Error("本地模型必须内嵌所有贴图和缓冲区。");
     });
     loader.manager = manager;
+  }
+  if (!document.hidden) {
+    await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+    checkAbort(signal);
   }
   const gltf = await loader.parseAsync(buf, "");
   // merged duplicates: same model, extra animations -> add their clips, labelled "Clip (Label)"
@@ -2601,6 +2671,9 @@ async function load(modelEntry, motionEntry, wantAnim, preserveInteraction = tru
     wantAnim = undefined;
   }
   if (wantAnim == null) wantAnim = action?.getClip().name;
+  reconnectLoad = null;
+  renderFault = false;
+  mainFrames = 0;
   const token = ++loadToken;
   ++cafeToken;
   cafeCtl?.abort();
@@ -2683,7 +2756,14 @@ async function load(modelEntry, motionEntry, wantAnim, preserveInteraction = tru
     if (token !== loadToken || signal.aborted) return false;
     console.warn("[model]", e);
     restorePair();
-    failLoad(t("error.load", { err:e.message }), () => load(modelEntry, motionEntry, wantAnim, preserveInteraction));
+    const retry = () => {
+      const params=linkParams(location.hash);
+      if (!preserveInteraction && params.get("model") === modelEntry.name &&
+          (params.has("furniture") || params.has("env"))) followLink();
+      else load(modelEntry, motionEntry, wantAnim, preserveInteraction);
+    };
+    reconnectLoad = {token,retry};
+    failLoad(t("error.load", { err:e.message }), retry);
     return false;
   } finally {
     if (newModel && newModel !== model) disposePuppet(newModel);
@@ -2699,6 +2779,7 @@ function idleClip(clips) {
     ?? IDLES.map((n) => clips.find((c) => c.name.endsWith("_" + n))).find(Boolean);
 }
 function setClips(wantAnim) {
+  syncDance(driver(), current, motionSrc);
   const clips = driver().clips;
   const sel = $("anim");
   sel.replaceChildren(...clips.map((c) => new Option(zhClip(c.name, furnitureZh), c.name)));
@@ -2739,7 +2820,7 @@ function updateChips() {
 }
 
 function syncMxUi() {
-  const isMx = $("shader").value === "mx";
+  const isMx = !renderer.software && $("shader").value === "mx";
   $("mx-tune-btn").classList.toggle("hidden", !isMx);
   if (!isMx) {
     $("mx-panel").classList.add("hidden");
@@ -3262,6 +3343,7 @@ function playClip(name) {
   if (action) action.stop();
   action = null;
   const clip = d.clips.find((c) => c.name === name);
+  prepareDance(d, clip);
   if (swap) setSwapIdle(model, swap, clip);
   $("anim").value = clip ? name : "";
   if (clip) {
@@ -3794,6 +3876,7 @@ function applyBackground() {
   syncBgButton();
 }
 async function pickBackground(item, save = true) {
+  if (item && renderer.software) { notice("图片背景需要 WebGL 2。"); return; }
   const token = ++bgToken;
   bgMessage("");
   if (save) try { item ? localStorage.setItem(BG_PICK_KEY, item.id) : localStorage.removeItem(BG_PICK_KEY); } catch {}
@@ -4027,6 +4110,7 @@ $("stage").addEventListener("drop", (e) => {
     importLocalFiles(dropped);
     return;
   }
+  if (renderer.software) { notice("图片背景需要 WebGL 2。"); return; }
   setBgPanel(true);
   addBackgroundFiles(e.dataTransfer.files);
 });
@@ -4036,7 +4120,7 @@ const bgLoaded = listItems().then((items) => {
   let id = null;
   try { id = localStorage.getItem(BG_PICK_KEY); } catch {}
   const it = id && items.find((x) => x.id === id && x.kind !== "scene");
-  if (it) pickBackground(it, false);
+  if (it && !renderer.software) pickBackground(it, false);
   else renderBgPanel();
 });
 syncBgButton();
@@ -4065,6 +4149,7 @@ const exportRenderer = {
     return (crop === "view" ? viewCropFor(times, padding, shadow) : cropFor(times, padding, shadow)).aspect;
   },
   begin({ width, height, transparent, shadow, fit = false, crop = false, padding = 0.08, times = [] }) {
+    if (renderer.software || renderer.getContext().isContextLost()) throw new Error("导出需要 WebGL 2。");
     const saved = {
       playing, time:action?.time, paused:action?.paused, enabled:action?.enabled, background:scene.background, backdrop:backdrop.quad.visible, env:envRoot.visible, envTime:env?.action?.time, ground:ground.visible, castShadow:sun.castShadow,
       uRes: outlineUniforms.uRes.value.clone(), uWidth: outlineUniforms.uWidth.value,
@@ -4116,6 +4201,7 @@ const exportRenderer = {
     };
   },
   frame(t) {
+    if (renderer.getContext().isContextLost()) throw new Error("图形加速已中断，导出已停止。");
     const { rt, cam, width: w, height: h, transparent, buf, out } = this.state;
     if (action) { action.paused = false; action.enabled = true; action.time = t; }
     step(0);
@@ -4169,7 +4255,7 @@ const exportRenderer = {
   },
 };
 $("export-btn").addEventListener("click", async () => {
-  if (!model) return;
+  if (!model || renderer.software) return;
   try {
     const { openExport } = await import("./export.js");
     await openExport(exportRenderer);
@@ -4456,26 +4542,20 @@ async function fetchAsset(path, signal) {
     } else if (/\.glb$/i.test(path)) validateGlb(data);
     return data;
   }
-  const hit = await cacheGet(key);
-  if (hit) {
-    try { return validate(await hit.arrayBuffer()); }
-    catch { await cacheDelete(key); }
-  }
+  const hit = await cachedRead(async () => (await cacheGet(key))?.arrayBuffer());
   checkAbort(signal);
+  if (hit) {
+    try { return validate(hit); } catch { void cacheDelete(key); }
+  }
   const local = localUrl(path);
   const targets = mirrorList(path).filter(u => u !== local);
   if (LOOPBACK) targets.unshift(local);
-  let lastErr;
-  for (const url of targets) {
-    if (navigator.onLine === false && url !== local) break;
-    try {
-      const data = validate(await fetchWhole(url, { signal, timeout:isJson ? 3500 : 8000, idle:12000 }));
-      checkAbort(signal);
-      void cachePut(key, new Blob([data], { type:isJson ? "application/json" : "model/gltf-binary" }));
-      return data;
-    } catch (e) { checkAbort(signal); lastErr = e; }
-  }
-  throw lastErr || new Error("资源未缓存，请先联网。");
+  const candidates=navigator.onLine === false ? targets.filter(u=>u===local) : targets;
+  if (!candidates.length) throw new Error("资源未缓存，请先联网。");
+  const {buffer} = await fetchAvailable(candidates, { signal, timeout:isJson ? 3000 : 5500, idle:10000 },validate);
+  checkAbort(signal);
+  void cachePut(key, new Blob([buffer], { type:isJson ? "application/json" : "model/gltf-binary" }));
+  return buffer;
 }
 
 // ---------- 3D environment ----------
@@ -4618,7 +4698,7 @@ async function sceneFromGlb(blob) {
   const extra = [];
   root.traverse((o) => { if (o.isLight || o.isCamera) extra.push(o); });
   for (const o of extra) o.removeFromParent();
-  if (!roomEnvMap) {
+  if (!roomEnvMap && !renderer.software) {
     const pm = new THREE.PMREMGenerator(renderer);
     roomEnvMap = pm.fromScene(new RoomEnvironment(), 0.04).texture;
     pm.dispose();
@@ -5461,12 +5541,13 @@ const previewFraming = new Map(); // clip name -> { center, dist }
 const previewCam = new THREE.PerspectiveCamera(30, 1, 0.01, 100);
 const previewStart = performance.now();
 try {
-  if (localStorage.getItem(PREVIEWS_KEY) === "1") { $("previews").classList.remove("hidden"); $("stage").classList.add("previews-on"); }
+  if (!renderer.software && !LOW_POWER && localStorage.getItem(PREVIEWS_KEY) === "1") { $("previews").classList.remove("hidden"); $("stage").classList.add("previews-on"); }
 } catch {}
 $("previews-btn").setAttribute("aria-expanded", String(previewsOpen()));
 resize(); // the panel may have been restored open
 
 function setPreviewsOpen(open) {
+  if (open && renderer.software) return;
   $("previews").classList.toggle("hidden", !open);
   $("stage").classList.toggle("previews-on", open);
   $("previews-btn").setAttribute("aria-expanded", String(open));
@@ -5706,6 +5787,7 @@ const tileDuration = (tile) => (tile.kind === "clip" ? tile.clip.duration : tile
 function posePreview(clip, t) {
   const main = action;
   const saved = main && { time: main.time, enabled: main.enabled, paused: main.paused };
+  prepareDance(driver(), clip);
   const tileAction = driver().mixer.clipAction(clip);
   if (tileAction !== main) {
     if (main) main.enabled = false;
@@ -5892,8 +5974,32 @@ function perfFrame(now, mainMs, previewsMs) {
 const clock = new THREE.Clock();
 let uiTick = 0;
 document.addEventListener("visibilitychange", () => { clock.getDelta(); });
-renderer.setAnimationLoop(() => {
-  if (exporting || document.hidden || renderer.getContext().isContextLost()) return;
+let lastDraw = -Infinity, slowFrames = 0, mainFrames = 0, renderFault = false;
+function drawFrame(now) {
+  requestAnimationFrame(drawFrame);
+  if (exporting || document.hidden || renderFault) return;
+  if (!renderer.software && renderer.getContext().isContextLost()) return;
+  const interval = renderer.software ? 1000/18 : LOW_POWER ? 1000/30 : 1000/60;
+  if (now-lastDraw < interval-1 || (!model && !env && !bgTexture && !firstFrame && now-lastDraw<250)) return;
+  if (!firstFrame && model && playing && !renderer.software && !previewsOpen()) {
+    slowFrames = now-lastDraw > 60 ? slowFrames+1 : Math.max(0, slowFrames-1);
+    if (slowFrames >= 10 && resolutionScale > .65) {
+      resolutionScale = Math.max(.65,resolutionScale*.8);
+      slowFrames = 0;
+      resize();
+    }
+  }
+  lastDraw = now;
+  try {
+    drawStage();
+  } catch (err) {
+    console.error("[display]", err);
+    if (!renderer.software) { useSoftware(); return; }
+    renderFault = true;
+    failLoad("当前预览遇到问题，可重试或选择其他模型。", () => { renderFault=false; show(null); });
+  }
+}
+function drawStage() {
   const dt = Math.min(clock.getDelta(), 0.15);
   const t0 = performance.now();
   if (model) {
@@ -5908,23 +6014,32 @@ renderer.setAnimationLoop(() => {
   }
   controls.update();
   const t1 = performance.now();
-  drawPreviews(t1); // poses tiles in turn, then restores the main pose
+  if (!renderer.software && model && ++mainFrames > 2) drawPreviews(t1);
   const t2 = performance.now();
   // the main view: the stage left of the previews panel (all of it when the panel is closed); on narrow screens an
   // open panel covers the stage, so the main view isn't drawn under it
   if (!(previewsOpen() && narrowStage())) {
     const { w, h } = viewSize;
-    renderer.setScissorTest(true);
-    renderer.setViewport(0, 0, w, h);
-    renderer.setScissor(0, 0, w, h);
-    withSelectedMouth(() => renderer.render(scene, camera));
-    renderer.setScissorTest(false);
+    if (renderer.software) {
+      withSelectedMouth(() => renderer.render(scene, camera));
+    } else {
+      renderer.setScissorTest(true);
+      renderer.setViewport(0, 0, w, h);
+      renderer.setScissor(0, 0, w, h);
+      try { withSelectedMouth(() => renderer.render(scene, camera)); }
+      finally { renderer.setScissorTest(false); }
+    }
+    if (firstFrame) {
+      firstFrame = false;
+      canvas.style.opacity = renderer.software ? "0" : "1";
+    }
     perf.calls = renderer.info.render.calls;
     perf.triangles = renderer.info.render.triangles;
   }
   const t3 = performance.now();
   perfFrame(t3, t1 - t0 + (t3 - t2), t2 - t1);
-});
+}
+requestAnimationFrame(drawFrame);
 
 onLangChange(() => {
   syncPickHint();
@@ -5949,7 +6064,9 @@ onLangChange(() => {
 
 // Paint the catalog and start resolving the current URL before optional metadata
 // or origin storage estimates settle. Reconnects may refresh the optional data.
-renderList();
+// fromHash calls setPickMode synchronously for a known model. Avoid rebuilding
+// the full 420-entry list twice on every direct link.
+if (!byName.has(linkParams(location.hash).get("model"))) renderList();
 void refreshCacheState().catch(e => console.warn("[cache]", e));
 interactionsReady = loadRemoteInteractions();
 addEventListener("online", () => {
@@ -6037,6 +6154,8 @@ function resetOfflineMark() {
 }
 const swReady = (async () => {
   if (!("serviceWorker" in navigator)) return null;
+  // Keep the first model ahead of a bulk offline install on an empty cache.
+  await new Promise(done => setTimeout(done, 1500));
   try {
     return await navigator.serviceWorker.register("./sw.js" + (BUILD_ID ? "?v=" + BUILD_ID : ""), { scope: "./", type:"module", updateViaCache:"none" });
   } catch (e) {
@@ -6195,7 +6314,7 @@ async function refreshVoiceCachedSet() {
 function loadVoicesManifest() {
   if (voicesManifest) return Promise.resolve(voicesManifest);
   if (!voicesManifestPromise) {
-    voicesManifestPromise = fetch("./voices.json?v=mxmyd6gxa6")
+    voicesManifestPromise = fetch("./voices.json?v=pack-1.0.2")
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`voices.json ${r.status}`))))
       .then((j) => (voicesManifest = j?.models ?? j ?? {}))
       .catch((e) => { voicesManifestError = true; console.warn("语音清单加载失败：", e); return (voicesManifest = {}); });

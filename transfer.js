@@ -200,3 +200,68 @@ export function linkParams(hash) {
   }
   return p;
 }
+
+// Storage can be present but unavailable (quota, private mode, stalled I/O).
+// Do not discard a valid cache entry just because its read took too long.
+export async function cachedRead(read, timeout = 1800) {
+  let timer;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(read),
+      new Promise(resolve => { timer = setTimeout(resolve, timeout); }),
+    ]);
+  } catch { return undefined; }
+  finally { clearTimeout(timer); }
+}
+
+// One normal stream. If it stalls, let a second route compete. Reject HTML,
+// partial responses and wrong model revisions *before* accepting the winner.
+export async function fetchAvailable(urls, options, validate, delay = 800) {
+  const {signal, onProgress, ...rest} = options;
+  checkAbort(signal);
+  const pending = [...new Set(urls)];
+  if (!pending.length) throw new Error("没有可用的下载线路");
+  const group = child(signal);
+  let timer, best=0, lastError;
+  const progress = (n,total) => {
+    if (n > best && !group.signal.aborted) { best=n; onProgress?.(n,total); }
+  };
+  async function route() {
+    while (pending.length) {
+      checkAbort(group.signal);
+      const url = pending.shift();
+      try {
+        const data = await fetchWhole(url, {...rest, signal:group.signal, onProgress:progress, patient:!pending.length});
+        checkAbort(group.signal);
+        const buffer = await validate(data);
+        checkAbort(group.signal);
+        return {url,buffer};
+      } catch (e) { checkAbort(group.signal); lastError=e; }
+    }
+    throw lastError || new Error("所有线路均未能加载资源");
+  }
+  try {
+    // Start the second worker only if the first is still waiting. Both
+    // workers drain the same queue and stop immediately when one succeeds.
+    const pair = pending.length > 1;
+    const first = route();
+    if (!pair) return await first;
+    const other = new Promise((resolve,reject) => {
+      const cancel = () => { clearTimeout(timer); reject(cancelError()); };
+      group.signal.addEventListener("abort",cancel,{once:true});
+      timer = setTimeout(() => {
+        group.signal.removeEventListener("abort",cancel);
+        resolve(route());
+      },delay);
+      first.catch(() => { clearTimeout(timer); reject(lastError || cancelError()); });
+    });
+    return await new Promise((resolve,reject) => {
+      let errors=0;
+      const fail = () => {
+        if (++errors===2) reject(signal?.aborted ? cancelError() : lastError || new Error("下载失败"));
+      };
+      first.then(resolve,fail);
+      other.then(resolve,fail);
+    });
+  } finally { clearTimeout(timer); group.close(); }
+}
