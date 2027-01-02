@@ -349,7 +349,12 @@ const STRINGS = {
     "shortcuts.background": "Background settings",
     "shortcuts.help": "This list",
 
-    // Export dialog
+    // Export dialog    "export.needsWebgl": "Export needs WebGL 2.",
+    "notice.webglSoft": "WebGL 2 is temporarily unavailable; a compatible preview is shown. Check your browser's graphics acceleration settings.",
+    "notice.bgNeedsWebgl": "Image backgrounds need WebGL 2.",
+    "display.mode": "Compatibility preview · retry graphics",
+    "display.modeTitle": "The compatibility preview keeps the model, animation and camera controls. Advanced shading, shadows, multi-tile previews and export need WebGL 2.",
+
     "export.title": "Export",
     "export.formatLegend": "Format",
     "export.subImage": "Image",
@@ -726,7 +731,12 @@ const STRINGS = {
     "shortcuts.theme": "切换主题：跟随系统 / 浅色 / 深色",
     "shortcuts.export": "导出",
     "shortcuts.background": "背景设置",
-    "shortcuts.help": "显示此快捷键列表",
+    "shortcuts.help": "显示此快捷键列表",    "export.needsWebgl": "导出需要 WebGL 2。",
+    "notice.webglSoft": "WebGL 2 暂时不可用，已保留兼容预览。可检查浏览器的图形加速设置。",
+    "notice.bgNeedsWebgl": "图片背景需要 WebGL 2。",
+    "display.mode": "兼容预览 · 重试图形加速",
+    "display.modeTitle": "兼容预览保留模型、动作与视角控制。高级着色、阴影、多格预览和导出需要 WebGL 2。",
+
 
     "export.title": "导出",
     "export.formatLegend": "格式",
@@ -1104,7 +1114,12 @@ const STRINGS = {
     "shortcuts.theme": "切換主題：跟隨系統 / 淺色 / 深色",
     "shortcuts.export": "匯出",
     "shortcuts.background": "背景設定",
-    "shortcuts.help": "顯示此快捷鍵清單",
+    "shortcuts.help": "顯示此快捷鍵清單",    "export.needsWebgl": "匯出需要 WebGL 2。",
+    "notice.webglSoft": "WebGL 2 暫時無法使用，已保留相容預覽。可檢查瀏覽器的圖形加速設定。",
+    "notice.bgNeedsWebgl": "圖片背景需要 WebGL 2。",
+    "display.mode": "相容預覽 · 重試圖形加速",
+    "display.modeTitle": "相容預覽保留模型、動作與視角控制。進階著色、陰影、多格預覽與匯出需要 WebGL 2。",
+
 
     "export.title": "匯出",
     "export.formatLegend": "格式",
@@ -1482,7 +1497,12 @@ const STRINGS = {
     "shortcuts.theme": "テーマ切り替え: システム / ライト / ダーク",
     "shortcuts.export": "書き出し",
     "shortcuts.background": "背景の設定",
-    "shortcuts.help": "この一覧を表示",
+    "shortcuts.help": "この一覧を表示",    "export.needsWebgl": "書き出しには WebGL 2 が必要です。",
+    "notice.webglSoft": "WebGL 2 が一時的に使えないため、互換プレビューを表示しています。ブラウザのハードウェア アクセラレーション設定をご確認ください。",
+    "notice.bgNeedsWebgl": "画像背景には WebGL 2 が必要です。",
+    "display.mode": "互換プレビュー · グラフィックを再試行",
+    "display.modeTitle": "互換プレビューではモデル・アニメーション・視点操作を保持します。高度なシェーディング・影・マルチタイル プレビュー・書き出しには WebGL 2 が必要です。",
+
 
     "export.title": "書き出し",
     "export.formatLegend": "形式",
@@ -1860,7 +1880,12 @@ const STRINGS = {
     "shortcuts.theme": "테마 전환: 시스템 / 라이트 / 다크",
     "shortcuts.export": "내보내기",
     "shortcuts.background": "배경 설정",
-    "shortcuts.help": "단축키 목록 열기",
+    "shortcuts.help": "단축키 목록 열기",    "export.needsWebgl": "내보내기에는 WebGL 2가 필요합니다.",
+    "notice.webglSoft": "WebGL 2를 일시적으로 사용할 수 없어 호환 미리보기를 표시합니다. 브라우저의 그래픽 가속 설정을 확인하세요.",
+    "notice.bgNeedsWebgl": "이미지 배경에는 WebGL 2가 필요합니다.",
+    "display.mode": "호환 미리보기 · 그래픽 다시 시도",
+    "display.modeTitle": "호환 미리보기는 모델, 애니메이션, 시점 조작을 유지합니다. 고급 셰이딩, 그림자, 멀티 타일 미리보기, 내보내기에는 WebGL 2가 필요합니다.",
+
 
     "export.title": "내보내기",
     "export.formatLegend": "형식",

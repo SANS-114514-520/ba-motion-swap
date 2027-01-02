@@ -1,12 +1,12 @@
-import { DANCE_NAME, syncDance, prepareDance } from "./dance.js?v=pack-1.0.2";
-import { displayRatio, openWebGL, makeSoftwarePreview } from "./render-support.js?v=pack-1.0.2";
-import { checkAbort, fetchParts, fetchAvailable, cachedRead, validateGlb, verifyModel, linkParams } from "./transfer.js?v=pack-1.0.2";
+import { DANCE_NAME, syncDance, prepareDance } from "./dance.js?v=mxmyeg2986";
+import { displayRatio, openWebGL, makeSoftwarePreview } from "./render-support.js?v=mxmyeg2986";
+import { checkAbort, fetchParts, fetchAvailable, cachedRead, validateGlb, verifyModel, linkParams } from "./transfer.js?v=mxmyeg2986";
 import { PUBLIC_SITE, LOOPBACK, DATA_ROOT, ICON_ROOT } from "./paths.js";
 import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "./vendor/addons/environments/RoomEnvironment.js";
-import { zhClip, zhInteractionName, zhVictoryVariant, zhEnvName } from "./labels-zh.js?v=pack-1.0.2";
+import { zhClip, zhInteractionName, zhVictoryVariant, zhEnvName } from "./labels-zh.js?v=mxmyeg2986";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -721,7 +721,7 @@ canvas.addEventListener("webglcontextrestored", () => {
 $("display-mode").onclick = () => {
   if (!gpu) gpu = openWebGL(canvas, THREE, false, true);
   if (!gpu || gpu.getContext().isContextLost()) {
-    notice("WebGL 2 暂时不可用，已保留兼容预览。可检查浏览器的图形加速设置。");
+    notice(t("notice.webglSoft"));
     return;
   }
   glLostCount = 0;
@@ -3876,7 +3876,7 @@ function applyBackground() {
   syncBgButton();
 }
 async function pickBackground(item, save = true) {
-  if (item && renderer.software) { notice("图片背景需要 WebGL 2。"); return; }
+  if (item && renderer.software) { notice(t("notice.bgNeedsWebgl")); return; }
   const token = ++bgToken;
   bgMessage("");
   if (save) try { item ? localStorage.setItem(BG_PICK_KEY, item.id) : localStorage.removeItem(BG_PICK_KEY); } catch {}
@@ -4110,7 +4110,7 @@ $("stage").addEventListener("drop", (e) => {
     importLocalFiles(dropped);
     return;
   }
-  if (renderer.software) { notice("图片背景需要 WebGL 2。"); return; }
+  if (renderer.software) { notice(t("notice.bgNeedsWebgl")); return; }
   setBgPanel(true);
   addBackgroundFiles(e.dataTransfer.files);
 });
@@ -4149,7 +4149,7 @@ const exportRenderer = {
     return (crop === "view" ? viewCropFor(times, padding, shadow) : cropFor(times, padding, shadow)).aspect;
   },
   begin({ width, height, transparent, shadow, fit = false, crop = false, padding = 0.08, times = [] }) {
-    if (renderer.software || renderer.getContext().isContextLost()) throw new Error("导出需要 WebGL 2。");
+    if (renderer.software || renderer.getContext().isContextLost()) throw new Error(t("export.needsWebgl"));
     const saved = {
       playing, time:action?.time, paused:action?.paused, enabled:action?.enabled, background:scene.background, backdrop:backdrop.quad.visible, env:envRoot.visible, envTime:env?.action?.time, ground:ground.visible, castShadow:sun.castShadow,
       uRes: outlineUniforms.uRes.value.clone(), uWidth: outlineUniforms.uWidth.value,
@@ -6314,7 +6314,7 @@ async function refreshVoiceCachedSet() {
 function loadVoicesManifest() {
   if (voicesManifest) return Promise.resolve(voicesManifest);
   if (!voicesManifestPromise) {
-    voicesManifestPromise = fetch("./voices.json?v=pack-1.0.2")
+    voicesManifestPromise = fetch("./voices.json?v=mxmyeg2986")
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`voices.json ${r.status}`))))
       .then((j) => (voicesManifest = j?.models ?? j ?? {}))
       .catch((e) => { voicesManifestError = true; console.warn("语音清单加载失败：", e); return (voicesManifest = {}); });

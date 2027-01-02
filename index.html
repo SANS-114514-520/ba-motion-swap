@@ -6,7 +6,7 @@
 <title>蔚蓝档案动作互换 · Blue Archive Motion Swap</title>
 <meta name="description" content="蔚蓝档案动作互换（Blue Archive Motion Swap）：在浏览器里浏览蔚蓝档案的学生模型、动作与家具互动。">
 <script>try { const t = localStorage.getItem("ba-viewer-theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch {}</script>
-<link rel="stylesheet" href="./style.css?v=pack-1.0.2">
+<link rel="stylesheet" href="./style.css?v=mxmyeg2986">
 <link rel="modulepreload" href="./vendor/three.module.min.js" crossorigin>
 <link rel="modulepreload" href="./vendor/three.core.min.js" crossorigin>
 <link rel="preload" href="./models.json" as="fetch" crossorigin>
@@ -101,7 +101,7 @@
   <main id="stage">
     <canvas id="canvas" style="opacity:0"></canvas>
     <canvas id="soft-canvas" hidden aria-hidden="true"></canvas>
-    <button id="display-mode" type="button" class="btn small subtle" hidden title="兼容预览保留模型、动作与视角控制。高级着色、阴影、多格预览和导出需要 WebGL 2。">兼容预览 · 重试图形加速</button>
+    <button id="display-mode" data-i18n="display.mode" data-i18n-title="display.modeTitle" type="button" class="btn small subtle" hidden title="兼容预览保留模型、动作与视角控制。高级着色、阴影、多格预览和导出需要 WebGL 2。">兼容预览 · 重试图形加速</button>
     <button id="open-side" class="btn floating" data-i18n-aria="side.showAria" aria-label="Show student list">☰ <span data-i18n="side.openBtn">Students</span></button>
     <div id="empty" class="overlay">
       <p data-i18n="empty.pick">Pick a student to load their model.</p>
@@ -490,6 +490,6 @@
     }, 15000);
   })();
 </script>
-<script type="module" src="./app.js?v=pack-1.0.2"></script>
+<script type="module" src="./app.js?v=mxmyeg2986"></script>
 </body>
 </html>
