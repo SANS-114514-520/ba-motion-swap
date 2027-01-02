@@ -1,12 +1,12 @@
-import { DANCE_NAME, syncDance, prepareDance } from "./dance.js?v=mxmyeg2986";
-import { displayRatio, openWebGL, makeSoftwarePreview } from "./render-support.js?v=mxmyeg2986";
-import { checkAbort, fetchParts, fetchAvailable, cachedRead, validateGlb, verifyModel, linkParams } from "./transfer.js?v=mxmyeg2986";
+import { DANCE_NAME, syncDance, prepareDance, danceEyeTracks } from "./dance.js?v=mxmyepbotf";
+import { displayRatio, openWebGL, makeSoftwarePreview } from "./render-support.js?v=mxmyepbotf";
+import { checkAbort, fetchParts, fetchAvailable, cachedRead, validateGlb, verifyModel, linkParams } from "./transfer.js?v=mxmyepbotf";
 import { PUBLIC_SITE, LOOPBACK, DATA_ROOT, ICON_ROOT } from "./paths.js";
 import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "./vendor/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "./vendor/addons/environments/RoomEnvironment.js";
-import { zhClip, zhInteractionName, zhVictoryVariant, zhEnvName } from "./labels-zh.js?v=mxmyeg2986";
+import { zhClip, zhInteractionName, zhVictoryVariant, zhEnvName } from "./labels-zh.js?v=mxmyepbotf";
 import {
   MX_DEFAULTS,
   mxSharedUniforms,
@@ -1111,6 +1111,15 @@ function makePuppet(gltf, entry) {
   // itself, but drives both the pelvis and sibling clothing / equipment chains.
   const motionRoot = bones.get("Bip001_Pelvis")?.parent;
   if (motionRoot?.name === "Bip001") bones.set(motionRoot.name, motionRoot);
+  // Some unweighted joints (including both forearms on Yuuka Pajama)
+  // are ordinary nodes. Include only the actual parent chain of each limb,
+  // so an identically named prop or alternate body cannot drive it.
+  for (const side of ["L", "R"]) for (const tip of ["Hand", "Foot"]) {
+    const prefix = "Bip001_" + side + "_";
+    for (let b = bones.get(prefix + tip)?.parent; b?.name.startsWith(prefix); b = b.parent) {
+      if (!bones.has(b.name)) bones.set(b.name, b);
+    }
+  }
   captureRest();
   const head = bones.get("Bip001_Head");
   const feet = ["Bip001_L_Foot", "Bip001_R_Foot"].map((n) => bones.get(n)).filter(Boolean);
@@ -2354,7 +2363,7 @@ function unbindSwap(model, swap) {
 }
 
 const _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _v = new THREE.Vector3();
-function applySwap(model, swap, clip) {
+function applySwap(model, swap, clip, time = 0) {
   const { donor, ratio, order } = swap;
   const exit = swap.exit;
   if (exit) {
@@ -2430,6 +2439,21 @@ function applySwap(model, swap, clip) {
     mScale.delete(t);
   }
   applyLids(swap);
+  if (clip && clip === donor.dance) {
+    // The same dance is available on both students. Use the displayed
+    // student's own blink poses even if both rigs have the same bone names.
+    // Only override channels that the normal swap rewrites on the next pose.
+    if (!swap.danceEyes) {
+      const mapped = new Set(order.filter(m => m.src && !m.ownIdle).map(m => m.t));
+      swap.danceEyes = [];
+      for (const track of danceEyeTracks(model)) {
+        const { nodeName, propertyName } = THREE.PropertyBinding.parseTrackName(track.name);
+        const bone = model.bones.get(nodeName);
+        if (mapped.has(bone)) swap.danceEyes.push([bone[propertyName], track.createInterpolant()]);
+      }
+    }
+    for (const [field, sample] of swap.danceEyes) field.fromArray(sample.evaluate(time));
+  }
   for (const { mesh, src } of swap.mouths) {
     const w = src.morphTargetInfluences[0];
     mesh.morphTargetInfluences[0] = w;
@@ -3371,7 +3395,7 @@ function step(dt) {
   if (swap) {
     swap.donor.mixer.update(dt);
     model.mixer.update(dt);
-    applySwap(model, swap, action?.getClip());
+    applySwap(model, swap, action?.getClip(), action?.time);
   } else {
     model.mixer.update(dt);
   }
@@ -6314,7 +6338,7 @@ async function refreshVoiceCachedSet() {
 function loadVoicesManifest() {
   if (voicesManifest) return Promise.resolve(voicesManifest);
   if (!voicesManifestPromise) {
-    voicesManifestPromise = fetch("./voices.json?v=mxmyeg2986")
+    voicesManifestPromise = fetch("./voices.json?v=mxmyepbotf")
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`voices.json ${r.status}`))))
       .then((j) => (voicesManifest = j?.models ?? j ?? {}))
       .catch((e) => { voicesManifestError = true; console.warn("语音清单加载失败：", e); return (voicesManifest = {}); });

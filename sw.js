@@ -1,7 +1,7 @@
 // The script, exporter and renderer are one versioned package. Do not replace
 // a working installation if an essential file could not be downloaded.
 import { ICON_ROOT } from "./paths.js";
-const VERSION = "mxmyeg2986";
+const VERSION = "mxmyepbotf";
 const SHELL_PREFIX = "ba-motion-shell:" + self.registration.scope + ":";
 const CACHE = SHELL_PREFIX + VERSION;
 const ASSETS = "ba-assets-v1";

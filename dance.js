@@ -200,6 +200,47 @@ const turn = (yaw, pitch=0, roll=0) =>
   Q().setFromEuler(new T.Euler(pitch*rad,yaw*rad,roll*rad,'YXZ'));
 const align = (from,to) => Q().setFromUnitVectors(from.clone().normalize(),to.clone().normalize());
 
+const clamp = (u, min=0, max=1) => Math.min(max, Math.max(min,u));
+const ease = u => { u=clamp(u); return u*u*(3-2*u); };
+const windowAt = (t,a,b,fade) => ease((t-a)/fade)*ease((b-t)/fade);
+const FPS = 32;
+const softMin = (a,b,width) => {
+  const near = Math.max(width-Math.abs(a-b),0);
+  return Math.min(a,b) - near*near/(4*width);
+};
+
+// A short symmetric filter rounds the stops between poses. Independent
+// cursors allow the hips to anticipate and the wrists to follow each beat.
+function easedSampler(keys, width) {
+  const channels = Array.from({length:5}, () => sampler(keys));
+  return time => {
+    const [a,b,c,d,e] = channels.map((read,i) => read(clamp(time+(i-2)*width,0,END)));
+    return c.map((v,i) => (a[i]+4*b[i]+6*v+4*d[i]+e[i])/16);
+  };
+}
+
+function neutralClip(p) {
+  for (const name of ['Cafe_Idle','Formation_Idle','Normal_Idle']) {
+    const found = p.clips.find(c => c.name === name);
+    if (found) return found;
+  }
+}
+
+function fingers(p,side,idle) {
+  if (!idle) return [];
+  const result = [];
+  for (const [name,b] of p.bones) {
+    if (!name.startsWith('Bip001_'+side+'Finger') || !p.rest.has(b)) continue;
+    const channel = idle.tracks.find(t => t.name === name+'.quaternion');
+    if (!channel) continue;
+    const relaxed = Q().fromArray(channel.createInterpolant().evaluate(0)).normalize();
+    const rest = p.rest.get(b).q;
+    if (relaxed.angleTo(rest) < .01) continue;
+    result.push({b,rest,relaxed,values:[]});
+  }
+  return result;
+}
+
 // Compute only on first play or when the preview tile enters the viewport.
 // All geometry comes from the bind pose, even when switching mid-animation.
 export function prepareDance(p, clip) {
@@ -212,13 +253,17 @@ export function prepareDance(p, clip) {
   const offset = (a,b) => at(b).sub(at(a));
   const worldLocal = rest.get(root).pw.clone().invert();
   const cm = p.height / 64;
+  const idle = neutralClip(p);
   const sides = [-1,1].map(s => {
     const side = s<0 ? 'R_' : 'L_';
     const chain = names => names.map(name=>bone(side+name));
-    return {s, arm:chain(['UpperArm','Forearm','Hand']), leg:chain(['Thigh','Calf','Foot'])};
+    return {s, clavicle:bone(side+'Clavicle'), digits:fingers(p,side,idle),
+      arm:chain(['UpperArm','Forearm','Hand']), leg:chain(['Thigh','Calf','Foot'])};
   });
   const times = [], positions = [], tracks = new Map(), inverseParent = new Map();
-  const upper = sampler(top), lower = sampler(steps);
+  const upper = easedSampler(top,.055), lower = easedSampler(steps,.034);
+  const anticip = easedSampler(top,.067), head = easedSampler(top,.054);
+  const forearms = easedSampler(top,.062), wrists = easedSampler(top,.072);
   const delta = new Map();
   const rotate = (b,q) => { if (rest.has(b)) delta.set(b,q); };
   // Convert absolute deviations from bind pose to local rotations. Untracked
@@ -240,33 +285,105 @@ export function prepareDance(p, clip) {
     else local.toArray(buf,k);
   }
 
-  for (let frame=0; frame<=END*20; frame++) {
-    const t = frame/20;
+  for (let frame=0; frame<=END*FPS; frame++) {
+    const t = frame/FPS;
     times.push(t);
     delta.clear();
-    const [yaw,pitch,lean,nod,tilt,gaze,...hands] = upper(t);
-    const [sway,dip,...feet] = lower(t);
-    const pelvis = turn(yaw,0,-lean*.22), chest = turn(yaw,pitch,lean);
-    const pivot = turn(yaw);
-    const origin = at(root).add(V(sway,-dip,0).multiplyScalar(cm));
+    const active = windowAt(t,.05,END-.05,.57);
+    const wave = windowAt(t,20.25,23.18,.27)+windowAt(t,24.48,28.90,.36);
+    const looseArms = windowAt(t,4.85,6.46,.24);
+    const salute = windowAt(t,8.72,10.1,.28);
+    const beat = 2*Math.PI*t;
+    const stepPulse = active*Math.sin(beat*2-.62);
+    const breath = active*Math.sin(.42*beat+.8);
+    const rocking = wave*Math.sin(beat-.48);
+    const [yaw,pitch,lean,,,gaze,...hands] = upper(t);
+    const [ahead] = anticip(t+.035);
+    const [look,,,nod,tilt,focus] = head(t-.035);
+    const elbows = forearms(t-.039), palms = wrists(t-.075);
+    const [move,bendKnee,...feet] = lower(t);
+    const sway = move+1.05*rocking+1.14*salute*Math.sin(beat-.29)+.34*active*Math.sin(beat+.5);
+    const dip = bendKnee+.28*stepPulse+.16*breath+.66*wave*(1-Math.cos(2*beat+.4));
+    const twist = ahead-1.4*active*Math.sin(beat+.3)-2*rocking;
+    const roll = lean+.6*breath+2.25*rocking;
+    const incline = pitch+.65*stepPulse+.54*breath;
+    const pelvis = turn(twist,-.2*incline,-.22*roll-.33*sway);
+    const chest = turn(yaw+2.7*rocking,incline,roll);
+    const origin = at(root).add(V(sway,-dip,.32*breath+.32*stepPulse).multiplyScalar(cm));
+    // Anchor the feet during isolated upper-body gestures, and let the
+    // stance turn all the way round with the spin.
+    const stance = yaw - 12*Math.sin(2*yaw*rad);
+    const pivot = turn(stance);
+    const lead = clamp((ahead-yaw)*.9,-5,5);
+    const headYaw = .42*look+.58*yaw+focus+lead+1.25*rocking;
+    const headNod = nod+.92*breath+wave*1.8*Math.sin(2*beat-.86);
+    const headTilt = tilt+.74*active*Math.sin(beat-1.25)+1.65*rocking;
     rotate(root,pelvis);
-    rotate(bone('Spine'),turn(yaw,pitch*.53,lean*.55));
+    rotate(bone('Spine'),turn((twist+yaw)/2,incline*.51,roll*.45));
     rotate(bone('Spine1'),chest);
-    rotate(bone('Neck'),turn(yaw+gaze*.45,(pitch+nod)/2,(lean+tilt)/2));
-    rotate(bone('Head'),turn(yaw+gaze,nod,tilt));
+    rotate(bone('Neck'),turn(yaw+gaze*.45+lead*.48,(incline+headNod)/2,(roll+headTilt)/2));
+    rotate(bone('Head'),turn(headYaw,headNod,headTilt));
     const legs = [];
-    for (const {s,arm,leg} of sides) {
+    for (const {s,arm,leg,clavicle,digits} of sides) {
       if (arm.every(b=>rest.has(b))) {
         const [a,b,c] = arm;
-        const [x,y,z,u,v,w,bend] = hands.slice(s<0?0:7);
-        // Going through a forward reference avoids an unstable 180° twist
-        // when the forearm folds across the chest.
+        const j = s<0?0:7;
+        let [x,y,z] = hands.slice(j,j+3);
+        let [u,v,w] = elbows.slice(j+9,j+12);
+        const bend = palms[j+12];
+        // The late waves travel from the shoulder through the elbow to
+        // the hand. Give each hand its own phase and the arc a soft apex.
+        const phase = 1.5*beat+.46*s+.21*Math.sin(beat);
+        // When the torso is side-on, "forward" crosses the face in
+        // screen space. Move the near elbow out, keeping the eyes clear.
+        if (s<0) {
+          const nearFace = wave*ease((y+.83)/.42);
+          x += .21*wave+.39*nearFace;
+          y -= .49*nearFace;
+          u += .18*wave+.45*nearFace;
+          v += .03*wave;
+          z -= .06*nearFace;
+        } else {
+          x -= .14*wave;
+          u -= .12*wave;
+          y += .04*wave;
+        }
+        const swing = looseArms*Math.sin(beat-.8);
+        x += .09*s*swing;
+        z += .20*s*swing;
+        w += .25*s*looseArms*Math.sin(beat-1.2);
+        if (s<0) {
+          u += .14*salute*Math.sin(beat-1.1);
+          v += .09*salute*Math.cos(beat-1.1);
+        } else {
+          y += .10*salute*Math.sin(beat-.56);
+          w += .10*salute*Math.cos(beat-.94);
+        }
+        const arc = wave*Math.sin(phase);
+        const rise = wave*Math.cos(phase);
+        x += .068*arc;
+        y += .064*rise+.027*active*Math.sin(beat-.54*s);
+        z += .037*wave*Math.sin(phase-.72);
+        u += .15*arc;
+        v += .11*rise;
+        w += .07*wave*Math.cos(phase-.86);
+        // A fold and a reach point in opposite directions. The straight
+        // blend nearly vanishes midway, which would whip the elbow around.
+        // Carry the wrist forward on an arc through this short interval.
+        const across = Math.max(0,1-u*u-v*v);
+        w = Math.hypot(w,.49*across*across);
+        const shrug = clamp(.5*(y+1)+.13*v,0,1);
+        rotate(clavicle,chest.clone().multiply(turn(-s*(3*z+2*arc),0,s*(8*shrug+1.4*stepPulse+1.8*rise))));
         const aim = (axis,dir) => chest.clone().multiply(align(V(0,0,1),dir)).multiply(align(axis,V(0,0,1)));
         rotate(a,aim(offset(a,b),V(s*x,y,z)));
         const elbow = aim(offset(b,c),V(s*u,v,w));
         rotate(b,elbow);
-        const wave = ((t>20.5 && t<23) || (t>24.75 && t<28.75)) ? Math.sin(2*Math.PI*4*t)*9 : 0;
-        rotate(c,turn(0,0,s*(bend+wave)).multiply(elbow));
+        const trail = clamp((palms[j+10]-v)*13,-8,8);
+        const flick = 5*salute*Math.sin(beat-.94)+wave*(11*Math.sin(phase-.6)+3*Math.sin(2*phase-1.35));
+        const wrist = turn(s*(rise*5+trail*.3),trail,s*(bend+flick+1.6*stepPulse));
+        rotate(c,chest.clone().multiply(wrist).multiply(chest.clone().invert()).multiply(elbow));
+        const grip = clamp(.47-.32*palms[j+9]-.23*palms[j+10]+.14*arc,.12,.88);
+        for (const f of digits) f.rest.clone().slerp(f.relaxed,grip).normalize().toArray(f.values,f.values.length);
       }
       if (!leg.every(b=>rest.has(b))) continue;
       const [a,b,c] = leg, [x,lift,z] = feet.slice(s<0?0:3);
@@ -276,8 +393,8 @@ export function prepareDance(p, clip) {
       const femur = offset(a,b), calf = offset(b,c);
       const length = femur.length()+calf.length();
       const distance = origin.clone().add(hip).sub(target);
-      const reach = Math.sqrt(Math.max(0,length*length*.9998-distance.x**2-distance.z**2));
-      origin.y = Math.min(origin.y,target.y+reach-hip.y);
+      const reach = Math.sqrt(Math.max(0,length*length*.995-distance.x**2-distance.z**2));
+      origin.y = softMin(origin.y,target.y+reach-hip.y,1.75*cm);
       legs.push({s,a,b,c,hip,target,femur,calf,lift});
     }
     // A two-link solve keeps both the shins and thighs at their own lengths.
@@ -290,7 +407,8 @@ export function prepareDance(p, clip) {
       const knee = dir.multiplyScalar(along).addScaledVector(pole,Math.sqrt(Math.max(0,femur.lengthSq()-along*along)));
       rotate(a,align(femur.applyQuaternion(pivot),knee).multiply(pivot));
       rotate(b,align(calf.applyQuaternion(pivot),toFoot.sub(knee)).multiply(pivot));
-      rotate(c,turn(yaw+5*s,lift>4 ? Math.min(28,(lift-4)*3) : -lift*3));
+      const toe = -6*Math.sin(Math.min(1,lift/7)*Math.PI)+22*ease((lift-4)/12);
+      rotate(c,turn(stance+5*s,toe));
     }
     origin.applyMatrix4(worldLocal).toArray(positions,positions.length);
     for (const [b,q] of delta) record(b,q);
@@ -298,4 +416,208 @@ export function prepareDance(p, clip) {
   clip.tracks.push(new T.VectorKeyframeTrack(root.name+'.position',times,positions));
   for (const [b,values] of tracks)
     clip.tracks.push(new T.QuaternionKeyframeTrack(b.name+'.quaternion',times,values));
+  for (const {digits} of sides) for (const {b,values} of digits) {
+    if (values.length) clip.tracks.push(new T.QuaternionKeyframeTrack(b.name+'.quaternion',times,values));
+  }
+  clip.tracks.push(...danceEyeTracks(p), ...danceMouthTracks(p));
+}
+
+// Full closures, short blinks and half-blinks. Times describe the start
+// and end of the hold. The eye opens more slowly than it closes.
+const blinks = [
+  [.57,.61,.67], [1.71,2.48,1], [3.54,3.59,.58], [4.43,4.50,1],
+  [6.14,6.20,.83], [7.66,7.76,.54], [8.98,9.79,1], [10.71,11.01,1],
+  [12.67,12.72,.94], [13.84,14.06,1], [14.98,15.06,1], [16.63,16.68,.78],
+  [17.99,18.20,1], [19.48,19.61,1], [21.08,21.14,.46], [23.18,23.29,1],
+  [24.51,24.57,.69], [26.51,26.61,.61], [27.63,27.69,.63], [28.78,29.11,1],
+];
+
+// Time, glance to the performer's left, glance up, brow lift and softness.
+// The gaze catches up with the audience before the turn has finished.
+const glances = [
+  [0,.23,0,.1,.05],[.54,.23,0,.1,.05],[.91,0,.18,.56,0],
+  [1.21,-.14,-.20,.06,.13],[1.53,.36,.09,.45,.02],[1.93,0,-.4,-.27,.13],
+  [2.45,-.2,-.16,-.09,.1],[2.69,-.72,.2,.68,0],[3.23,-.38,.1,.16,.12],
+  [3.81,.14,.14,.35,0],[4.19,.68,-.02,.27,.14],[4.7,.04,.39,.82,0],
+  [5.18,.13,.06,.12,.08],[5.67,-.46,.07,.30,.12],[6.01,.32,-.1,.02,.05],
+  [6.56,0,.24,.65,0],[7.02,.35,-.22,.16,.11],[7.34,-.34,-.08,.29,.05],
+  [7.94,0,.35,.8,.01],[8.45,.06,-.10,.25,.13],[8.84,.4,.21,.55,.04],
+  [9.5,.07,.03,-.18,.1],[10,.19,.29,.64,0],[10.46,.57,-.11,.2,.08],
+  [10.88,-.21,-.3,-.09,.14],[11.24,-.51,.1,.46,0],[11.83,.42,.12,.51,.01],
+  [12.27,-.11,.31,.7,0],[12.9,.53,-.05,.08,.15],[13.43,-.27,.12,.37,.03],
+  [13.91,-.4,-.11,-.03,.09],[14.3,-.85,.24,.7,0],[14.7,-.5,.18,.1,.16],
+  [15.24,.14,.33,.79,0],[15.8,.22,.12,.33,.09],[16.13,-.4,-.03,.11,.16],
+  [16.52,.42,.14,.5,0],[17,.01,-.14,.2,.08],[17.4,-.1,.27,.74,0],
+  [17.9,.63,.14,.49,.07],[18.38,.57,.31,.68,0],[18.95,.12,-.17,.09,.12],
+  [19.28,.74,.04,.65,0],[19.68,.7,.13,.16,.05],[20.09,-.6,.33,.63,.02],
+  [20.64,-.34,.1,.22,.21],[21.19,-.11,-.09,.13,.25],[21.53,-.5,.12,.57,.13],
+  [22.07,-.3,.03,.12,.22],[22.53,-.63,.17,.51,0],[23.18,-.16,.05,-.06,.13],
+  [23.58,.28,.33,.75,0],[24.02,-.3,-.14,.1,.11],[24.46,-.53,.14,.56,.04],
+  [25,-.21,.22,.3,.15],[25.66,-.6,.11,.52,.22],[26.25,-.15,-.24,-.15,.21],
+  [26.71,-.42,.23,.65,0],[27.21,-.11,.04,.13,.12],[27.81,-.55,.19,.43,.01],
+  [28.31,-.32,.15,.52,.04],[28.88,0,-.34,-.2,.14],[29.45,.23,0,.1,.05],
+  [END,.23,0,.1,.05],
+];
+
+function channel(clip,b,property) {
+  return clip?.tracks.find(t=>t.name===b.name+'.'+property)?.createInterpolant();
+}
+
+// Sample through the GLTF interpolants. In a cubic-spline track the first
+// raw values are tangents and would displace the eyelids far off the face.
+function lidPoses(p,side,idle) {
+  const up = p.bones.get('Bip001_eye_'+side), lo = p.bones.get('Bip001_bone_eye_D_'+side);
+  if (!p.rest.has(up) || !p.rest.has(lo)) return [];
+  const pair = [up,lo];
+  const candidates = [idle, ...p.clips.filter(c=>c!==idle && /^(Formation_Idle|Normal_Idle|Cafe_Reaction|Cafe_Walk)$/.test(c.name))].filter(Boolean);
+  const basis = pair.map(b => new T.Matrix3().setFromMatrix4(p.rest.get(b).pw));
+  const peaks = [];
+  let relaxed, wide, idleWide;
+  for (const clip of candidates) {
+    const curves = pair.map(b => channel(clip,b,'position'));
+    if (!curves.some(Boolean)) continue;
+    const times = new Set([0]);
+    for (const e of curves) e?.parameterPositions.forEach(t=>times.add(t));
+    let peak;
+    for (const time of times) {
+      const delta = (e,i) => e ? V().fromArray(e.evaluate(time)).sub(p.rest.get(pair[i]).p).applyMatrix3(basis[i]).y : 0;
+      const amount = delta(curves[1],1)-delta(curves[0],0);
+      if (!Number.isFinite(amount) || Math.abs(amount)>p.height*.18) continue;
+      const pose = {clip,time,amount};
+      if (!peak || amount>peak.amount) peak = pose;
+      if (!wide || amount<wide.amount) wide = pose;
+      if (clip===idle && time===0) relaxed = pose;
+      if (clip===idle && (!idleWide || amount<idleWide.amount)) idleWide = pose;
+    }
+    if (peak && peak.amount>p.height*.012) peaks.push(peak);
+  }
+  if (!peaks.length) return [];
+  const best = Math.max(...peaks.map(v=>v.amount));
+  const good = peaks.filter(v=>v.amount>.65*best).sort((a,b)=>a.amount-b.amount);
+  const closed = good[Math.floor(good.length/2)];
+  if (!relaxed || relaxed.amount>.68*closed.amount) relaxed = idleWide?.amount < .45*closed.amount ? idleWide : wide;
+  // Preserve the characteristic smiling eyes of students whose idle
+  // already has both lids together. Allow them to look up on accents.
+  const narrow = idleWide && idleWide.amount>.72*closed.amount;
+  if (relaxed.amount>.65*closed.amount) relaxed = null;
+  const nodes = [...pair,...pair.flatMap(b=>b.children.filter(child=>p.rest.has(child)))];
+  return nodes.map(b=>{
+    const r = p.rest.get(b);
+    const read = pose => {
+      const loc = channel(pose?.clip,b,'position'), rot = channel(pose?.clip,b,'quaternion');
+      return {
+        p: loc ? V().fromArray(loc.evaluate(pose.time)) : r.p.clone(),
+        q: rot ? Q().fromArray(rot.evaluate(pose.time)).normalize() : r.q.clone().normalize(),
+      };
+    };
+    const open = read(relaxed), shut = read(closed);
+    if (open.q.dot(shut.q)<0) shut.q.set(-shut.q.x,-shut.q.y,-shut.q.z,-shut.q.w);
+    return {b,open,shut,narrow};
+  });
+}
+
+const eyeCache = new WeakMap();
+export function danceEyeTracks(p) {
+  if (eyeCache.has(p)) return eyeCache.get(p);
+  const idle = neutralClip(p), look = sampler(glances), frames = [], times = [];
+  const tracks = [];
+  for (let i=0;i<=FPS*END;i++) {
+    const t = i/FPS;
+    const [x,y,brow,soft] = look(t);
+    let blink = 0;
+    for (const [start,end,amount] of blinks) {
+      if (t<start-.11 || t>end+.17) continue;
+      blink = Math.max(blink,amount*ease((t-start+.105)/.105)*ease((end+.16-t)/.16));
+    }
+    times.push(t);
+    frames.push({x,y,brow,closed:soft+(1-soft)*blink});
+  }
+  for (const side of ['L','R']) {
+    for (const {b,open,shut,narrow} of lidPoses(p,side,idle)) {
+      const positions = [], quaternions = [];
+      for (const {closed,brow} of frames) {
+        const f = narrow ? 1-(1-closed)*(.42+.25*brow) : closed;
+        V().lerpVectors(open.p,shut.p,f).toArray(positions,positions.length);
+        Q().slerpQuaternions(open.q,shut.q,f).normalize().toArray(quaternions,quaternions.length);
+      }
+      if (open.p.distanceToSquared(shut.p)>1e-13)
+        tracks.push(new T.VectorKeyframeTrack(b.name+'.position',times,positions).optimize());
+      if (open.q.angleTo(shut.q)>1e-5)
+        tracks.push(new T.QuaternionKeyframeTrack(b.name+'.quaternion',times,quaternions).optimize());
+    }
+    // Transform small displacements back from bind space. Neither the
+    // head mesh nor the size and spacing of the eyes is changed.
+    for (const suffix of ['eye'+side,'eyeblow'+side+'1','eyeblow'+side+'2','eyebrow'+side+'1','eyebrow'+side+'2']) {
+      const b = p.bones.get('Bip001_Xtra_'+suffix), r = p.rest.get(b);
+      if (!r || b.parent?.name!=='Bip001_Head') continue;
+      const pupil = suffix==='eye'+side;
+      const inv = new T.Matrix3().setFromMatrix4(r.pw).invert();
+      const anchor = channel(idle,b,'position');
+      const start = anchor ? V().fromArray(anchor.evaluate(0)) : r.p;
+      const neutral = start.distanceTo(r.p)<p.height*.017 ? start : r.p;
+      const values = [];
+      for (const {x,y,brow,closed} of frames) {
+        const offset = pupil ? V(x*.0054,y*.0042,0).multiplyScalar(1-closed)
+          : V(0,.0064*brow-.0027*closed+(side==='L'?1:-1)*x*.0017,0);
+        offset.multiplyScalar(p.height).applyMatrix3(inv).add(neutral).toArray(values,values.length);
+      }
+      tracks.push(new T.VectorKeyframeTrack(b.name+'.position',times,values).optimize());
+    }
+  }
+  eyeCache.set(p,tracks);
+  return tracks;
+}
+
+// Time the expressions to the phrasing of the dance. Each set of quads
+// uses a single visible shape. The viewer's fixed-mouth override still wins.
+const shapes = {
+  smile: ['704','300','705','404','100','401','101'],
+  grin:  ['705','405','706','704','300','100'],
+  joy:   ['706','105','703','606','705','605','201'],
+  small: ['605','201','402','504','705','606'],
+  round: ['504','201','402','505','605','200'],
+  rest:  ['401','402','300','704','404','101'],
+};
+const phrases = [
+  [0,'smile'],[.83,'small'],[1.14,'rest'],[1.41,'joy'],[1.89,'smile'],
+  [2.17,'round'],[2.49,'small'],[2.72,'smile'],[3.17,'grin'],[3.52,'small'],
+  [3.83,'smile'],[4.06,'round'],[4.39,'rest'],[4.67,'smile'],[5.14,'grin'],
+  [5.45,'small'],[5.71,'rest'],[6.14,'smile'],[6.48,'small'],[6.69,'joy'],
+  [7.02,'grin'],[7.28,'round'],[7.56,'smile'],[7.94,'joy'],[8.23,'small'],
+  [8.47,'smile'],[8.79,'joy'],[9.31,'smile'],[9.60,'round'],[9.91,'grin'],
+  [10.21,'small'],[10.58,'smile'],[11.12,'grin'],[11.48,'small'],[11.85,'round'],
+  [12.15,'joy'],[12.46,'smile'],[12.85,'small'],[13.16,'smile'],[13.42,'grin'],
+  [13.76,'rest'],[14.01,'small'],[14.28,'joy'],[14.65,'smile'],[14.94,'round'],
+  [15.21,'smile'],[15.53,'grin'],[15.86,'small'],[16.16,'joy'],[16.46,'smile'],
+  [16.81,'round'],[17.08,'grin'],[17.44,'smile'],[17.82,'small'],[18,'joy'],
+  [18.26,'smile'],[18.5,'joy'],[18.82,'small'],[19.11,'smile'],[19.86,'grin'],
+  [20.28,'small'],[20.54,'smile'],[20.91,'grin'],[21.22,'round'],[21.49,'joy'],
+  [21.8,'smile'],[22.09,'small'],[22.41,'grin'],[22.85,'joy'],[23.16,'smile'],
+  [23.47,'round'],[23.72,'small'],[24,'smile'],[24.25,'grin'],[24.59,'small'],
+  [24.92,'smile'],[25.29,'round'],[25.56,'joy'],[25.87,'grin'],[26.16,'smile'],
+  [26.51,'small'],[26.76,'grin'],[27.13,'joy'],[27.46,'grin'],[27.75,'round'],
+  [28.04,'joy'],[28.53,'smile'],[28.78,'small'],[29.1,'rest'],[29.4,'smile'],
+];
+function danceMouthTracks(p) {
+  if (!p.mouths?.size) return [];
+  const sets = new Map([['main',p.mouths]]);
+  for (const [code,mesh] of p.mouthExtras ?? []) {
+    const set = mesh.name.split('_')[0];
+    if (!sets.has(set)) sets.set(set,new Map());
+    sets.get(set).set(code,mesh);
+  }
+  const result = [];
+  for (const mouths of sets.values()) {
+    const fallback = [...mouths].find(([,m])=>m.morphTargetInfluences[0]<.5)?.[0] ?? mouths.keys().next().value;
+    const times = [], codes = [];
+    for (const [t,shape] of phrases) {
+      const code = shapes[shape].find(c=>mouths.has(c)) ?? fallback;
+      if (codes[codes.length-1]!==code) {times.push(t); codes.push(code);}
+    }
+    for (const [code,mesh] of mouths) {
+      const values = codes.map(c=>c===code?0:1);
+      result.push(new T.NumberKeyframeTrack(mesh.name+'.morphTargetInfluences',times,values,T.InterpolateDiscrete).optimize());
+    }
+  }
+  return result;
 }
